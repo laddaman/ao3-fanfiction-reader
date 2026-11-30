@@ -65,6 +65,22 @@ def parse_work_page(html: str) -> StoryMeta:
     )
 
 
+def parse_retry_after(value: str | None, default: float = 300) -> float:
+    """Retry-After is either seconds or an HTTP date."""
+    if not value:
+        return default
+    try:
+        return max(float(value), 1)
+    except ValueError:
+        pass
+    try:
+        from email.utils import parsedate_to_datetime
+        import time
+        return max(parsedate_to_datetime(value).timestamp() - time.time(), 1)
+    except (TypeError, ValueError):
+        return default
+
+
 class AO3(Source):
     site = "ao3"
     url_re = re.compile(r"archiveofourown\.org/(?:collections/[^/]+/)?works/(\d+)")
@@ -87,7 +103,7 @@ class AO3(Source):
         await _throttle.wait()
         r = await client.get(url)
         if r.status_code in (429, 503):
-            retry = float(r.headers.get("Retry-After", "300") or 300)
+            retry = parse_retry_after(r.headers.get("Retry-After"))
             _throttle.back_off(retry)
             raise RateLimited(retry)
         if r.status_code == 404:

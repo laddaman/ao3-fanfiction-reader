@@ -59,7 +59,11 @@ async def check_story(story_id: int, force: bool = False) -> dict:
                 await push.notify_update(updated, fields["last_change"])
             return updated
         except RateLimited as e:
-            db.update_story(story_id, last_checked=now, next_check=now + e.retry_after + 60)
+            minutes = max(1, round((e.retry_after + 60) / 60))
+            db.update_story(
+                story_id, last_checked=now, next_check=now + e.retry_after + 60,
+                error=f"{story['site'].upper()} is rate-limiting requests; retrying in about {minutes} min.",
+            )
             raise
         except (SourceError, Exception) as e:  # noqa: BLE001
             count = story["error_count"] + 1

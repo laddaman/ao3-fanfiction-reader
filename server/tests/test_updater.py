@@ -77,3 +77,17 @@ def test_error_backoff(fake):
         run(updater.check_story(sid))
     s = db.get_story(sid)
     assert s["error"] == "boom" and s["error_count"] == 1 and s["next_check"] > s["last_checked"]
+
+
+def test_rate_limit_is_visible(fake, monkeypatch):
+    from app.sources.base import RateLimited
+
+    async def limited(site_id):
+        raise RateLimited(600)
+
+    monkeypatch.setattr(fake, "fetch_meta", limited)
+    sid = db.insert_story("ao3", "1", "u")
+    with pytest.raises(RateLimited):
+        run(updater.check_story(sid))
+    s = db.get_story(sid)
+    assert "rate-limiting" in s["error"] and "11 min" in s["error"]

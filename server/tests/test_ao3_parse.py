@@ -38,3 +38,13 @@ def test_identify(url, site, sid):
 
 def test_identify_unsupported():
     assert identify("https://example.com/s/1") is None
+
+
+def test_parse_retry_after():
+    from email.utils import formatdate
+    import time
+    from app.sources.ao3 import parse_retry_after
+    assert parse_retry_after("120") == 120
+    assert parse_retry_after(None) == 300
+    assert parse_retry_after("garbage") == 300
+    assert 500 < parse_retry_after(formatdate(time.time() + 600, usegmt=True)) <= 601
