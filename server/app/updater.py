@@ -1,0 +1,106 @@
+"""Checks stories for changes, re-downloads EPUBs, and bumps versions."""
+import asyncio
+import logging
+import os
+import random
+import time
+from pathlib import Path
+
+from . import config, db, push
+from .epubhash import content_hash, is_epub
+from .sources.base import RateLimited, SourceError
+from .sources.registry import SOURCES
+
+log = logging.getLogger(__name__)
+_locks: dict[int, asyncio.Lock] = {}
+
+
+def epub_path(story_id: int) -> Path:
+    return config.EPUB_DIR / f"{story_id}.epub"
+
+
+def _poll_seconds(site: str) -> float:
+    minutes = config.POLL_MINUTES_AO3 if site == "ao3" else config.POLL_MINUTES_FFN
+    # Jitter so a big library doesn't hit the site in one burst.
+    return minutes * 60 * random.uniform(0.85, 1.15)
+
+
+async def check_story(story_id: int, force: bool = False) -> dict:
+    """Check one story. `force` re-downloads even if the site says nothing changed
+    (used for webhook hits and manual refresh, since edits don't always move the
+    site's updated marker)."""
+    lock = _locks.setdefault(story_id, asyncio.Lock())
+    async with lock:
+        story = db.get_story(story_id)
+        if story is None:
+            raise KeyError(story_id)
+        src = SOURCES[story["site"]]
+        now = time.time()
+        try:
+            meta = await src.fetch_meta(story["site_id"])
+            fields = dict(
+                title=meta.title, author=meta.author, summary=meta.summary,
+                total_chapters=meta.total_chapters, complete=int(meta.complete),
+                words=meta.words, last_checked=now, error=None, error_count=0,
+                next_check=now + _poll_seconds(story["site"]),
+            )
+            have_file = epub_path(story_id).exists()
+            if force or not have_file or meta.site_updated != story["site_updated"]:
+                change = await _download_and_compare(story, src, meta)
+                fields.update(site_updated=meta.site_updated, chapters=meta.chapters)
+                if change:
+                    fields.update(
+                        content_hash=change["hash"], version=story["version"] + 1,
+                        last_change=change["kind"], updated_at=now,
+                    )
+            db.update_story(story_id, **fields)
+            updated = db.get_story(story_id)
+            if fields.get("last_change") in ("new_chapter", "edited"):
+                await push.notify_update(updated, fields["last_change"])
+            return updated
+        except RateLimited as e:
+            db.update_story(story_id, last_checked=now, next_check=now + e.retry_after + 60)
+            raise
+        except (SourceError, Exception) as e:  # noqa: BLE001
+            count = story["error_count"] + 1
+            backoff = min(2 ** count * 600, 24 * 3600)  # 20m, 40m, ... capped at a day
+            msg = str(e) if isinstance(e, SourceError) else f"Unexpected error: {e}"
+            log.warning("story %s check failed: %s", story_id, msg)
+            db.update_story(
+                story_id, last_checked=now, error=msg, error_count=count,
+                next_check=now + backoff,
+            )
+            raise
+
+
+async def _download_and_compare(story: dict, src, meta) -> dict | None:
+    final = epub_path(story["id"])
+    tmp = final.with_suffix(".tmp")
+    try:
+        await src.download_epub(story["site_id"], meta, tmp)
+        if not is_epub(tmp):
+            raise SourceError("Downloaded file is not a valid EPUB.")
+        new_hash = content_hash(tmp)
+        if new_hash == story["content_hash"] and final.exists():
+            return None  # site marker moved but text is identical (e.g. kudos/tags)
+        os.replace(tmp, final)
+    finally:
+        tmp.unlink(missing_ok=True)
+    if story["content_hash"] is None:
+        kind = "added"
+    elif meta.chapters > (story["chapters"] or 0):
+        kind = "new_chapter"
+    else:
+        kind = "edited"
+    return {"hash": new_hash, "kind": kind}
+
+
+async def scheduler_loop() -> None:
+    log.info("scheduler started")
+    while True:
+        for story in db.due_stories(time.time()):
+            try:
+                await check_story(story["id"])
+            except Exception:  # noqa: BLE001 - already recorded on the story
+                pass
+        await asyncio.sleep(config.SCHEDULER_TICK_SECONDS)

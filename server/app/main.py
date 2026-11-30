@@ -1,0 +1,155 @@
+import asyncio
+import hmac
+import logging
+import time
+from contextlib import asynccontextmanager
+
+from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException, Request
+from fastapi.responses import FileResponse
+from pydantic import BaseModel
+
+from . import config, db, updater
+from .email_webhook import ao3_work_ids, extract_text
+from .sources.registry import SOURCES, identify
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+log = logging.getLogger("fanfic")
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    if not config.API_TOKEN:
+        raise RuntimeError("Set API_TOKEN before starting the server.")
+    db.init()
+    task = None if config.DISABLE_SCHEDULER else asyncio.create_task(updater.scheduler_loop())
+    yield
+    if task:
+        task.cancel()
+
+
+app = FastAPI(title="Fanfic Reader Sync", lifespan=lifespan)
+
+
+def require_token(authorization: str = Header(default="")) -> None:
+    token = authorization.removeprefix("Bearer ").strip()
+    if not config.API_TOKEN or not hmac.compare_digest(token, config.API_TOKEN):
+        raise HTTPException(401, "Bad or missing API token")
+
+
+auth = [Depends(require_token)]
+
+
+def public(story: dict) -> dict:
+    keys = (
+        "id", "site", "url", "title", "author", "summary", "chapters", "total_chapters",
+        "complete", "words", "version", "last_change", "updated_at", "last_checked", "error",
+    )
+    out = {k: story[k] for k in keys}
+    out["complete"] = bool(out["complete"])
+    out["has_epub"] = updater.epub_path(story["id"]).exists()
+    return out
+
+
+async def _check_quietly(story_id: int, force: bool) -> None:
+    try:
+        await updater.check_story(story_id, force=force)
+    except Exception:  # noqa: BLE001 - error is stored on the story
+        pass
+
+
+class AddStory(BaseModel):
+    url: str
+
+
+class Device(BaseModel):
+    push_token: str
+
+
+@app.get("/health")
+def health():
+    return {"ok": True}
+
+
+@app.get("/stories", dependencies=auth)
+def list_stories():
+    return [public(s) for s in db.list_stories()]
+
+
+@app.post("/stories", dependencies=auth, status_code=201)
+async def add_story(body: AddStory, bg: BackgroundTasks):
+    found = identify(body.url)
+    if not found:
+        raise HTTPException(400, "Only AO3 and FanFiction.net story links are supported.")
+    src, site_id = found
+    existing = db.find_story(src.site, site_id)
+    if existing:
+        return public(existing)
+    story_id = db.insert_story(src.site, site_id, src.canonical_url(site_id))
+    db.update_story(story_id, title=f"Fetching {src.site.upper()} {site_id}…")
+    bg.add_task(_check_quietly, story_id, True)
+    return public(db.get_story(story_id))
+
+
+@app.get("/stories/{story_id}", dependencies=auth)
+def get_story(story_id: int):
+    story = db.get_story(story_id)
+    if not story:
+        raise HTTPException(404)
+    return public(story)
+
+
+@app.post("/stories/{story_id}/refresh", dependencies=auth)
+async def refresh_story(story_id: int, bg: BackgroundTasks):
+    if not db.get_story(story_id):
+        raise HTTPException(404)
+    bg.add_task(_check_quietly, story_id, True)
+    return {"queued": True}
+
+
+@app.delete("/stories/{story_id}", dependencies=auth, status_code=204)
+def delete_story(story_id: int):
+    db.delete_story(story_id)
+    updater.epub_path(story_id).unlink(missing_ok=True)
+
+
+@app.get("/stories/{story_id}/epub", dependencies=auth)
+def get_epub(story_id: int):
+    story = db.get_story(story_id)
+    path = updater.epub_path(story_id)
+    if not story or not path.exists():
+        raise HTTPException(404, "EPUB not downloaded yet")
+    return FileResponse(
+        path, media_type="application/epub+zip",
+        headers={"X-Story-Version": str(story["version"])},
+        filename=f"{story['site']}-{story['site_id']}.epub",
+    )
+
+
+@app.post("/devices", dependencies=auth)
+def register_device(body: Device):
+    db.add_device(body.push_token)
+    return {"ok": True}
+
+
+@app.post("/webhooks/email")
+async def email_webhook(request: Request, bg: BackgroundTasks, secret: str = ""):
+    """Point your inbound-email provider here: POST /webhooks/email?secret=..."""
+    if not config.EMAIL_WEBHOOK_SECRET or not hmac.compare_digest(secret, config.EMAIL_WEBHOOK_SECRET):
+        raise HTTPException(401)
+    body = await request.body()
+    text = extract_text(body, request.headers.get("content-type", ""))
+    refreshed, added = [], []
+    for work_id in ao3_work_ids(text):
+        story = db.find_story("ao3", work_id)
+        if story is None and config.AUTO_ADD_FROM_EMAIL:
+            sid = db.insert_story("ao3", work_id, SOURCES["ao3"].canonical_url(work_id))
+            story = db.get_story(sid)
+            added.append(work_id)
+        elif story is not None:
+            refreshed.append(work_id)
+        if story is not None:
+            # Webhooks can arrive in bursts; the per-host throttle spaces out requests.
+            db.update_story(story["id"], next_check=time.time() + 3600)
+            bg.add_task(_check_quietly, story["id"], True)
+    log.info("email webhook: refreshed=%s added=%s", refreshed, added)
+    return {"refreshed": refreshed, "added": added}
