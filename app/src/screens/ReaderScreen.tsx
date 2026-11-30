@@ -1,33 +1,50 @@
-import { Reader, ReaderProvider, Themes, useReader } from '@epubjs-react-native/core';
+import { Reader, ReaderProvider, useReader } from '@epubjs-react-native/core';
 import { useFileSystem } from '@epubjs-react-native/expo-file-system';
 import { NativeStackScreenProps } from '@react-navigation/native-stack';
-import { useEffect, useLayoutEffect, useState } from 'react';
-import { ActivityIndicator, Button, StyleSheet, View } from 'react-native';
+import { useEffect, useState } from 'react';
+import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { cachedLibrary, getPosition, localEpubUri, markSeen, savePosition } from '../library';
 import { RootStackParamList } from '../navigation';
+import { buildTheme, loadPrefs, Mode, PALETTES, ReaderPrefs, savePrefs } from '../readerTheme';
 
 type Props = NativeStackScreenProps<RootStackParamList, 'Reader'>;
 
-function Controls({ dark, setDark }: { dark: boolean; setDark: (d: boolean) => void }) {
-  const { changeFontSize, changeTheme } = useReader();
-  const [size, setSize] = useState(100);
-  const apply = (n: number) => {
-    setSize(n);
-    changeFontSize(`${n}%`);
-  };
+const NEXT_MODE: Record<Mode, Mode> = { light: 'sepia', sepia: 'dark', dark: 'light' };
+const MODE_LABEL: Record<Mode, string> = { light: 'Light', sepia: 'Sepia', dark: 'Dark' };
+
+function Btn({ label, onPress, color }: { label: string; onPress: () => void; color: string }) {
   return (
-    <View style={styles.controls}>
-      <Button title="A−" onPress={() => apply(Math.max(70, size - 10))} />
-      <Button title="A+" onPress={() => apply(Math.min(200, size + 10))} />
-      <Button
-        title={dark ? 'Light' : 'Dark'}
-        onPress={() => {
-          setDark(!dark);
-          changeTheme(dark ? Themes.LIGHT : Themes.DARK);
-        }}
+    <Pressable onPress={onPress} hitSlop={8} style={styles.btn}>
+      <Text style={[styles.btnText, { color }]}>{label}</Text>
+    </Pressable>
+  );
+}
+
+function Controls({ prefs, setPrefs }: { prefs: ReaderPrefs; setPrefs: (p: ReaderPrefs) => void }) {
+  const { changeFontSize, changeTheme } = useReader();
+  const p = PALETTES[prefs.mode];
+
+  const update = (next: ReaderPrefs) => {
+    setPrefs(next);
+    savePrefs(next);
+    if (next.size !== prefs.size) changeFontSize(`${next.size}%`);
+    if (next.mode !== prefs.mode || next.font !== prefs.font) changeTheme(buildTheme(next));
+  };
+
+  return (
+    <View style={[styles.controls, { borderColor: p.muted + '40' }]}>
+      <Btn label="A−" color={p.text} onPress={() => update({ ...prefs, size: Math.max(80, prefs.size - 10) })} />
+      <Text style={[styles.size, { color: p.muted }]}>{prefs.size}%</Text>
+      <Btn label="A+" color={p.text} onPress={() => update({ ...prefs, size: Math.min(200, prefs.size + 10) })} />
+      <View style={{ flex: 1 }} />
+      <Btn
+        label={prefs.font === 'serif' ? 'Serif' : 'Sans'}
+        color={p.text}
+        onPress={() => update({ ...prefs, font: prefs.font === 'serif' ? 'sans' : 'serif' })}
       />
+      <Btn label={MODE_LABEL[prefs.mode]} color={p.text} onPress={() => update({ ...prefs, mode: NEXT_MODE[prefs.mode] })} />
     </View>
   );
 }
@@ -36,7 +53,7 @@ export default function ReaderScreen({ route, navigation }: Props) {
   const { storyId } = route.params;
   const [src, setSrc] = useState<string | null>(null);
   const [start, setStart] = useState<string | undefined>();
-  const [dark, setDark] = useState(false);
+  const [prefs, setPrefs] = useState<ReaderPrefs | null>(null);
 
   useEffect(() => {
     (async () => {
@@ -45,34 +62,62 @@ export default function ReaderScreen({ route, navigation }: Props) {
         navigation.setOptions({ title: story.title ?? 'Reader' });
         await markSeen(story);
       }
+      setPrefs(await loadPrefs());
       // Saved CFIs survive appended chapters; after edits epub.js falls back gracefully.
       setStart((await getPosition(storyId))?.cfi);
       setSrc(localEpubUri(storyId));
     })();
   }, [storyId, navigation]);
 
-  useLayoutEffect(() => navigation.setOptions({ headerShown: true }), [navigation]);
+  // Match the header to the reading theme.
+  useEffect(() => {
+    if (!prefs) return;
+    const p = PALETTES[prefs.mode];
+    navigation.setOptions({ headerStyle: { backgroundColor: p.bg }, headerTintColor: p.text });
+  }, [prefs, navigation]);
 
-  if (!src) return <ActivityIndicator style={{ marginTop: 48 }} />;
+  if (!src || !prefs) return <ActivityIndicator style={{ marginTop: 48 }} />;
+  const palette = PALETTES[prefs.mode];
 
   return (
-    <SafeAreaView style={{ flex: 1, backgroundColor: dark ? '#111' : '#fff' }} edges={['bottom']}>
+    <SafeAreaView style={{ flex: 1, backgroundColor: palette.bg }} edges={['bottom']}>
       <ReaderProvider>
-        <Controls dark={dark} setDark={setDark} />
+        <Controls prefs={prefs} setPrefs={setPrefs} />
         <Reader
           src={src}
           fileSystem={useFileSystem}
           initialLocation={start}
-          defaultTheme={dark ? Themes.DARK : Themes.LIGHT}
+          defaultTheme={buildTheme(prefs)}
           onLocationChange={(_total, loc, progress) => {
             if (loc?.start?.cfi) savePosition(storyId, loc.start.cfi, progress / 100);
           }}
         />
+        <FontSizeOnLoad size={prefs.size} />
       </ReaderProvider>
     </SafeAreaView>
   );
 }
 
+/** Applies the saved text size once the book has rendered. */
+function FontSizeOnLoad({ size }: { size: number }) {
+  const { changeFontSize, isRendering } = useReader();
+  useEffect(() => {
+    if (!isRendering) changeFontSize(`${size}%`);
+    // Only when rendering finishes; later changes go through the controls.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isRendering]);
+  return null;
+}
+
 const styles = StyleSheet.create({
-  controls: { flexDirection: 'row', justifyContent: 'flex-end', gap: 4, paddingHorizontal: 8 },
+  controls: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  btn: { paddingHorizontal: 10, paddingVertical: 4 },
+  btnText: { fontSize: 16, fontWeight: '600' },
+  size: { fontSize: 13, minWidth: 40, textAlign: 'center' },
 });
