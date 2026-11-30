@@ -42,7 +42,8 @@ auth = [Depends(require_token)]
 def public(story: dict) -> dict:
     keys = (
         "id", "site", "url", "title", "author", "summary", "chapters", "total_chapters",
-        "complete", "words", "version", "last_change", "updated_at", "last_checked", "error",
+        "complete", "words", "version", "last_change", "updated_at", "last_checked", "next_check",
+        "error",
     )
     out = {k: story[k] for k in keys}
     out["complete"] = bool(out["complete"])

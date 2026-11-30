@@ -87,7 +87,13 @@ def test_rate_limit_is_visible(fake, monkeypatch):
 
     monkeypatch.setattr(fake, "fetch_meta", limited)
     sid = db.insert_story("ao3", "1", "u")
-    with pytest.raises(RateLimited):
-        run(updater.check_story(sid))
-    s = db.get_story(sid)
-    assert "rate-limiting" in s["error"] and "11 min" in s["error"]
+    waits = []
+    for _ in range(3):
+        db.update_story(sid, next_check=0)
+        with pytest.raises(RateLimited):
+            run(updater.check_story(sid))
+        s = db.get_story(sid)
+        waits.append(s["next_check"] - s["last_checked"])
+    assert "rate-limiting" in s["error"]
+    # Never sooner than AO3 asked (600s); grows with repeated refusals.
+    assert waits[0] >= 600 and waits[2] > waits[1] > 600

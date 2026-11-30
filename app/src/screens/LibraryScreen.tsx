@@ -1,7 +1,7 @@
 import { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { useCallback, useEffect, useLayoutEffect, useState } from 'react';
 import {
-  ActionSheetIOS, Alert, Button, FlatList, Platform, Pressable, RefreshControl,
+  ActionSheetIOS, AppState, Alert, Button, FlatList, Platform, Pressable, RefreshControl,
   StyleSheet, Text, TextInput, View,
 } from 'react-native';
 
@@ -14,6 +14,14 @@ import { useColors } from '../theme';
 type Props = NativeStackScreenProps<RootStackParamList, 'Library'>;
 
 const CHANGE_LABEL = { new_chapter: 'New chapter', edited: 'Edited', added: 'Added' } as const;
+
+function retryText(ts: number | null) {
+  if (!ts) return '';
+  const secs = ts - Date.now() / 1000;
+  if (secs <= 60) return ' Retrying now…';
+  const at = new Date(ts * 1000).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  return ` Next try at ${at}.`;
+}
 
 function ago(ts: number | null) {
   if (!ts) return '';
@@ -58,12 +66,21 @@ export default function LibraryScreen({ navigation }: Props) {
     };
   }, [sync, navigation]);
 
-  // While something is still downloading on the server, poll gently.
+  // While a story is downloading or waiting to retry, keep the list fresh on its own:
+  // quickly while downloading, every 30s while waiting out an error.
   useEffect(() => {
-    if (!stories.some((s) => !s.has_epub && !s.error)) return;
-    const t = setTimeout(sync, 8000);
+    const downloading = stories.some((s) => !s.has_epub && !s.error);
+    const waiting = stories.some((s) => s.error);
+    if (!downloading && !waiting) return;
+    const t = setTimeout(sync, downloading ? 8000 : 30000);
     return () => clearTimeout(t);
   }, [stories, sync]);
+
+  // Refresh when you come back to the app.
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', (state) => state === 'active' && sync());
+    return () => sub.remove();
+  }, [sync]);
 
   async function add() {
     const url = newUrl.trim();
@@ -142,7 +159,7 @@ export default function LibraryScreen({ navigation }: Props) {
               </Text>
               <Text style={[styles.meta, { color: s.error ? c.warn : c.muted }]}>
                 {s.error
-                  ? `⚠ ${s.error}`
+                  ? `⚠ ${s.error}${retryText(s.next_check)}`
                   : s.localVersion === null
                     ? 'Downloading…'
                     : `${s.last_change ? CHANGE_LABEL[s.last_change] : 'Updated'} ${ago(s.updated_at)}` +

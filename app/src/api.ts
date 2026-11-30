@@ -15,6 +15,7 @@ export type Story = {
   last_change: 'added' | 'new_chapter' | 'edited' | null;
   updated_at: number | null;
   last_checked: number | null;
+  next_check: number | null;
   error: string | null;
   has_epub: boolean;
 };
