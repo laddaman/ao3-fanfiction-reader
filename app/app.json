@@ -29,6 +29,12 @@
         "expo-notifications",
         {}
       ]
-    ]
+    ],
+    "extra": {
+      "eas": {
+        "projectId": "cd04e619-79ab-48f0-a513-db6c297aa6ac"
+      }
+    },
+    "owner": "laddaman"
   }
 }
