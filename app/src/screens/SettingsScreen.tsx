@@ -5,6 +5,7 @@ import { Alert, Button, StyleSheet, Text, TextInput, View } from 'react-native';
 import { api, loadSettings, saveSettings } from '../api';
 import { RootStackParamList } from '../navigation';
 import { registerForPush } from '../push';
+import { useColors } from '../theme';
 
 type Props = NativeStackScreenProps<RootStackParamList, 'Settings'>;
 
@@ -12,6 +13,8 @@ export default function SettingsScreen({ navigation }: Props) {
   const [url, setUrl] = useState('');
   const [token, setToken] = useState('');
   const [busy, setBusy] = useState(false);
+  const c = useColors();
+  const input = [styles.input, { backgroundColor: c.inputBg, color: c.inputText, borderColor: c.border }];
 
   useEffect(() => {
     loadSettings().then((s) => {
@@ -41,10 +44,12 @@ export default function SettingsScreen({ navigation }: Props) {
   }
 
   return (
-    <View style={styles.container}>
-      <Text style={styles.label}>Server address</Text>
+    <View style={[styles.container, { flex: 1, backgroundColor: c.bg }]}>
+      <Text style={[styles.label, { color: c.text }]}>Server address</Text>
       <TextInput
-        style={styles.input}
+        style={input}
+        placeholderTextColor={c.placeholder}
+        selectionColor={c.accent}
         value={url}
         onChangeText={setUrl}
         placeholder="https://fanfic.example.com"
@@ -52,9 +57,11 @@ export default function SettingsScreen({ navigation }: Props) {
         autoCorrect={false}
         keyboardType="url"
       />
-      <Text style={styles.label}>API token</Text>
+      <Text style={[styles.label, { color: c.text }]}>API token</Text>
       <TextInput
-        style={styles.input}
+        style={input}
+        placeholderTextColor={c.placeholder}
+        selectionColor={c.accent}
         value={token}
         onChangeText={setToken}
         placeholder="API_TOKEN from the server's .env"

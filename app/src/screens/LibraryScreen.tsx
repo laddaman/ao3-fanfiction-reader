@@ -9,6 +9,7 @@ import { api, loadSettings } from '../api';
 import { librarySignal } from '../events';
 import { cachedLibrary, forget, LocalStory, syncLibrary } from '../library';
 import { RootStackParamList } from '../navigation';
+import { useColors } from '../theme';
 
 type Props = NativeStackScreenProps<RootStackParamList, 'Library'>;
 
@@ -26,6 +27,7 @@ export default function LibraryScreen({ navigation }: Props) {
   const [stories, setStories] = useState<LocalStory[]>([]);
   const [refreshing, setRefreshing] = useState(false);
   const [newUrl, setNewUrl] = useState('');
+  const c = useColors();
 
   useLayoutEffect(() => {
     navigation.setOptions({
@@ -103,10 +105,12 @@ export default function LibraryScreen({ navigation }: Props) {
   }
 
   return (
-    <View style={{ flex: 1 }}>
+    <View style={{ flex: 1, backgroundColor: c.bg }}>
       <View style={styles.addRow}>
         <TextInput
-          style={styles.input}
+          style={[styles.input, { backgroundColor: c.inputBg, color: c.inputText, borderColor: c.border }]}
+          placeholderTextColor={c.placeholder}
+          selectionColor={c.accent}
           value={newUrl}
           onChangeText={setNewUrl}
           placeholder="Paste an AO3 or FanFiction.net link"
@@ -119,24 +123,24 @@ export default function LibraryScreen({ navigation }: Props) {
       <FlatList
         data={stories}
         keyExtractor={(s) => String(s.id)}
-        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={sync} />}
-        ListEmptyComponent={<Text style={styles.empty}>No stories yet. Paste a link above.</Text>}
+        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={sync} tintColor={c.muted} />}
+        ListEmptyComponent={<Text style={[styles.empty, { color: c.muted }]}>No stories yet. Paste a link above.</Text>}
         renderItem={({ item: s }) => (
           <Pressable
-            style={styles.row}
+            style={[styles.row, { borderColor: c.border }]}
             onPress={() => s.localVersion !== null && navigation.navigate('Reader', { storyId: s.id })}
             onLongPress={() => actions(s)}
           >
             <View style={{ flex: 1 }}>
-              <Text style={styles.title} numberOfLines={2}>
+              <Text style={[styles.title, { color: c.text }]} numberOfLines={2}>
                 {s.unread ? '● ' : ''}
                 {s.title}
               </Text>
-              <Text style={styles.meta}>
+              <Text style={[styles.meta, { color: c.muted }]}>
                 {s.author} · {s.site.toUpperCase()} · {s.chapters}/{s.total_chapters ?? '?'} ch
                 {s.complete ? ' · Complete' : ''}
               </Text>
-              <Text style={styles.meta}>
+              <Text style={[styles.meta, { color: s.error ? c.warn : c.muted }]}>
                 {s.error
                   ? `⚠ ${s.error}`
                   : s.localVersion === null
