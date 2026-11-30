@@ -1,0 +1,15 @@
+# Everything arriving here came from the public internet (Tailscale Funnel).
+# Let only the AO3 email webhook through; refuse everything else.
+{
+	admin off
+	auto_https off
+}
+
+:8080 {
+	handle /webhooks/email {
+		reverse_proxy fanfic:8000
+	}
+	handle {
+		respond "Not found" 404
+	}
+}

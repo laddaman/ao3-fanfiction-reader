@@ -1,0 +1,27 @@
+# Runs the sync server plus a tiny gatekeeper. Started by ./setup.sh.
+services:
+  fanfic:
+    build: ./server
+    restart: unless-stopped
+    env_file: ./server/.env
+    environment:
+      DATA_DIR: /data
+    volumes:
+      - fanfic-data:/data
+    # Private API: only this computer can reach it; Tailscale shares it with your phone.
+    ports:
+      - "127.0.0.1:8000:8000"
+
+  gatekeeper:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+    # Public side (via Tailscale Funnel). Only the email webhook gets through.
+    ports:
+      - "127.0.0.1:8080:8080"
+    depends_on:
+      - fanfic
+
+volumes:
+  fanfic-data:

@@ -19,6 +19,17 @@ Scheduler (polls every few hours) ───────────────�
 - **FFN:** no notifications, so the server polls (`POLL_MINUTES_FFN`). FFN is behind Cloudflare and sometimes blocks FanFicFare. Those failures show on the story and are retried with increasing waits.
 - Requests to each site are throttled (`MIN_REQUEST_GAP_SECONDS`), and 429/Retry-After responses are honored. These sites are volunteer-run, so please keep the limits.
 
+## Quick home setup
+On an always-on computer with Docker and Tailscale installed and logged in:
+```bash
+git clone https://github.com/laddaman/ao3-fanfiction-reader && cd ao3-fanfiction-reader
+./setup.sh
+```
+It generates secrets, starts the server and a gatekeeper (`docker-compose.yml`), shares the API
+privately with your Tailscale devices on port 8443, and makes only `/webhooks/email` public through
+Tailscale Funnel (`deploy/Caddyfile`). At the end it prints the address and token to enter in the app.
+Before the first run, turn on MagicDNS and HTTPS certificates in the Tailscale admin console.
+
 ## Server (`server/`)
 ```bash
 cd server
