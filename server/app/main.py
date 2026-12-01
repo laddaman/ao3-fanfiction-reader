@@ -1,4 +1,6 @@
 import asyncio
+import base64
+import binascii
 import hmac
 import logging
 import time
@@ -9,6 +11,9 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
 from . import config, db, updater
+from .epubmeta import read_epub
+from .sources.ao3 import parse_work_page
+from .sources.base import SourceError
 from .email_webhook import ao3_work_ids, extract_text
 from .sources.registry import SOURCES, identify
 
@@ -62,6 +67,14 @@ class AddStory(BaseModel):
     url: str
 
 
+class UploadEpub(BaseModel):
+    epub_base64: str
+    # HTML of the AO3 work page the EPUB was fetched from (gives accurate metadata).
+    page_html: str | None = None
+    # Existing story to update; omitted for a new import.
+    story_id: int | None = None
+
+
 class Device(BaseModel):
     push_token: str
 
@@ -101,8 +114,11 @@ def get_story(story_id: int):
 
 @app.post("/stories/{story_id}/refresh", dependencies=auth)
 async def refresh_story(story_id: int, bg: BackgroundTasks):
-    if not db.get_story(story_id):
+    story = db.get_story(story_id)
+    if not story:
         raise HTTPException(404)
+    if story["site"] == "file":
+        raise HTTPException(400, "Imported files have no site to check for updates.")
     bg.add_task(_check_quietly, story_id, True)
     return {"queued": True}
 
@@ -154,3 +170,46 @@ async def email_webhook(request: Request, bg: BackgroundTasks, secret: str = "")
             bg.add_task(_check_quietly, story["id"], True)
     log.info("email webhook: refreshed=%s added=%s", refreshed, added)
     return {"refreshed": refreshed, "added": added}
+
+
+@app.post("/stories/upload", dependencies=auth)
+async def upload_epub(body: UploadEpub):
+    """EPUB fetched by the phone (in-app AO3 browser) or picked from its files."""
+    try:
+        data = base64.b64decode(body.epub_base64, validate=True)
+    except (binascii.Error, ValueError):
+        raise HTTPException(400, "Not valid base64.")
+    if len(data) > 100 * 1024 * 1024:
+        raise HTTPException(413, "EPUB is larger than 100 MB.")
+
+    tmp = config.DATA_DIR / f"upload-{time.time_ns()}.epub"
+    tmp.write_bytes(data)
+    try:
+        try:
+            meta, ao3_id = read_epub(tmp)
+        except Exception:  # noqa: BLE001
+            raise HTTPException(400, "That file is not a readable EPUB.")
+    finally:
+        tmp.unlink(missing_ok=True)
+    if body.page_html:
+        try:
+            meta = parse_work_page(body.page_html)
+        except SourceError:
+            pass  # keep what the EPUB itself says
+
+    if body.story_id is not None:
+        story = db.get_story(body.story_id)
+        if not story:
+            raise HTTPException(404)
+    elif ao3_id:
+        story = db.find_story("ao3", ao3_id) or db.get_story(
+            db.insert_story("ao3", ao3_id, SOURCES["ao3"].canonical_url(ao3_id)))
+    else:
+        file_id = f"{time.time_ns()}"
+        story = db.get_story(db.insert_story("file", file_id, ""))
+        db.update_story(story["id"], next_check=1e18)
+
+    try:
+        return public(await updater.ingest_epub(story["id"], data, meta))
+    except SourceError as e:
+        raise HTTPException(400, str(e))

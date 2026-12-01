@@ -12,6 +12,7 @@ import { librarySignal } from './src/events';
 import { syncLibrary } from './src/library';
 import { navigationRef, RootStackParamList } from './src/navigation';
 import { registerForPush } from './src/push';
+import AO3BrowserScreen from './src/screens/AO3BrowserScreen';
 import LibraryScreen from './src/screens/LibraryScreen';
 import ReaderScreen from './src/screens/ReaderScreen';
 import SettingsScreen from './src/screens/SettingsScreen';
@@ -46,6 +47,7 @@ export default function App() {
             <Stack.Screen name="Library" component={LibraryScreen} />
             <Stack.Screen name="Reader" component={ReaderScreen} />
             <Stack.Screen name="Settings" component={SettingsScreen} />
+            <Stack.Screen name="AO3Browser" component={AO3BrowserScreen} />
           </Stack.Navigator>
         </NavigationContainer>
         <StatusBar style="auto" />

@@ -1,4 +1,6 @@
 import { NativeStackScreenProps } from '@react-navigation/native-stack';
+import * as DocumentPicker from 'expo-document-picker';
+import { readAsStringAsync } from 'expo-file-system/legacy';
 import { useCallback, useEffect, useLayoutEffect, useState } from 'react';
 import {
   ActionSheetIOS, AppState, Alert, Button, FlatList, Platform, Pressable, RefreshControl,
@@ -40,6 +42,12 @@ export default function LibraryScreen({ navigation }: Props) {
   useLayoutEffect(() => {
     navigation.setOptions({
       headerRight: () => <Button title="Settings" onPress={() => navigation.navigate('Settings')} />,
+      headerLeft: () => (
+        <View style={{ flexDirection: 'row', gap: 4 }}>
+          <Button title="AO3" onPress={() => navigation.navigate('AO3Browser', {})} />
+          <Button title="Import" onPress={importFile} />
+        </View>
+      ),
     });
   }, [navigation]);
 
@@ -94,6 +102,39 @@ export default function LibraryScreen({ navigation }: Props) {
     }
   }
 
+  async function importFile() {
+    const pick = await DocumentPicker.getDocumentAsync({
+      type: ['application/epub+zip', 'application/octet-stream'],
+      copyToCacheDirectory: true,
+    });
+    if (pick.canceled || !pick.assets?.length) return;
+    const asset = pick.assets[0];
+    if (!asset.name.toLowerCase().endsWith('.epub')) {
+      Alert.alert('Not an EPUB', 'Pick a file ending in .epub.');
+      return;
+    }
+    try {
+      setRefreshing(true);
+      const epub_base64 = await readAsStringAsync(asset.uri, { encoding: 'base64' });
+      const story = await api.upload({ epub_base64 });
+      await sync();
+      Alert.alert(
+        'Imported',
+        story.site === 'ao3'
+          ? `${story.title} was recognised as an AO3 work, so it will keep getting updates.`
+          : `${story.title} was added. It isn't linked to AO3, so it won't get updates.`,
+      );
+    } catch (e: any) {
+      Alert.alert('Import failed', e.message);
+    } finally {
+      setRefreshing(false);
+    }
+  }
+
+  function openInApp(s: LocalStory) {
+    navigation.navigate('AO3Browser', { storyId: s.id, url: s.url });
+  }
+
   function confirmRemove(s: LocalStory) {
     Alert.alert('Remove story?', `${s.title ?? 'This story'} will be removed and no longer checked for updates.`, [
       { text: 'Cancel', style: 'cancel' },
@@ -115,6 +156,10 @@ export default function LibraryScreen({ navigation }: Props) {
 
   function actions(s: LocalStory) {
     const run = async (i: number) => {
+      if (i === 2) {
+        if (s.site === 'ao3') openInApp(s);
+        return;
+      }
       if (i === 0) {
         await api.refresh(s.id);
         Alert.alert('Checking for updates', 'The library will refresh when the download finishes.');
@@ -123,16 +168,18 @@ export default function LibraryScreen({ navigation }: Props) {
         confirmRemove(s);
       }
     };
-    const options = ['Check for updates now', 'Remove from library', 'Cancel'];
+    const options = ['Check for updates now', 'Remove from library', 'Download in app (AO3)', 'Cancel'];
     if (Platform.OS === 'ios') {
       ActionSheetIOS.showActionSheetWithOptions(
-        { options, destructiveButtonIndex: 1, cancelButtonIndex: 2, title: s.title ?? undefined },
+        { options: s.site === 'ao3' ? options : [options[0], options[1], options[3]],
+          destructiveButtonIndex: 1, cancelButtonIndex: s.site === 'ao3' ? 3 : 2, title: s.title ?? undefined },
         run,
       );
     } else {
       Alert.alert(s.title ?? 'Story', undefined, [
         { text: options[0], onPress: () => run(0) },
-        { text: options[1], style: 'destructive', onPress: () => run(1) },
+        ...(s.site === 'ao3' ? [{ text: options[2], onPress: () => run(2) }] : []),
+        { text: options[1], style: 'destructive' as const, onPress: () => run(1) },
         { text: 'Cancel', style: 'cancel' },
       ]);
     }
@@ -184,9 +231,16 @@ export default function LibraryScreen({ navigation }: Props) {
               </Text>
             </View>
             {s.error ? (
-              <Pressable onPress={() => confirmRemove(s)} hitSlop={10} style={styles.removeBtn}>
-                <Text style={{ color: c.warn, fontWeight: '600' }}>Remove</Text>
-              </Pressable>
+              <View style={styles.rowBtns}>
+                {s.site === 'ao3' ? (
+                  <Pressable onPress={() => openInApp(s)} hitSlop={10}>
+                    <Text style={{ color: c.accent, fontWeight: '600' }}>Download</Text>
+                  </Pressable>
+                ) : null}
+                <Pressable onPress={() => confirmRemove(s)} hitSlop={10}>
+                  <Text style={{ color: c.warn, fontWeight: '600' }}>Remove</Text>
+                </Pressable>
+              </View>
             ) : null}
           </Pressable>
         )}
@@ -198,7 +252,7 @@ export default function LibraryScreen({ navigation }: Props) {
 const styles = StyleSheet.create({
   addRow: { flexDirection: 'row', padding: 12, gap: 8, alignItems: 'center' },
   input: { flex: 1, borderWidth: 1, borderColor: '#ccc', borderRadius: 8, padding: 10 },
-  removeBtn: { paddingLeft: 12, justifyContent: 'center' },
+  rowBtns: { paddingLeft: 12, gap: 14, alignItems: 'flex-end' },
   row: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 16, paddingVertical: 12, borderBottomWidth: StyleSheet.hairlineWidth, borderColor: '#ddd' },
   title: { fontSize: 17, fontWeight: '600' },
   meta: { color: '#666', marginTop: 2 },

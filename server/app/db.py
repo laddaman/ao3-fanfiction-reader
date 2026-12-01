@@ -100,7 +100,7 @@ def delete_story(story_id: int) -> None:
 def due_stories(now: float) -> list[dict]:
     with connect() as c:
         rows = c.execute(
-            "SELECT * FROM stories WHERE next_check <= ? ORDER BY next_check", (now,)
+            "SELECT * FROM stories WHERE next_check <= ? AND site != 'file' ORDER BY next_check", (now,)
         ).fetchall()
     return [dict(r) for r in rows]
 

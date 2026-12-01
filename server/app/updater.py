@@ -34,7 +34,9 @@ async def check_story(story_id: int, force: bool = False) -> dict:
         story = db.get_story(story_id)
         if story is None:
             raise KeyError(story_id)
-        src = SOURCES[story["site"]]
+        src = SOURCES.get(story["site"])
+        if src is None:
+            raise SourceError("Imported file: there is no site to check for updates.")
         now = time.time()
         try:
             meta = await src.fetch_meta(story["site_id"])
@@ -91,18 +93,23 @@ async def check_story(story_id: int, force: bool = False) -> dict:
 
 
 async def _download_and_compare(story: dict, src, meta) -> dict | None:
-    final = epub_path(story["id"])
-    tmp = final.with_suffix(".tmp")
+    tmp = epub_path(story["id"]).with_suffix(".tmp")
     try:
         await src.download_epub(story["site_id"], meta, tmp)
-        if not is_epub(tmp):
-            raise SourceError("Downloaded file is not a valid EPUB.")
-        new_hash = content_hash(tmp)
-        if new_hash == story["content_hash"] and final.exists():
-            return None  # site marker moved but text is identical (e.g. kudos/tags)
-        os.replace(tmp, final)
+        return _store_if_changed(story, tmp, meta)
     finally:
         tmp.unlink(missing_ok=True)
+
+
+def _store_if_changed(story: dict, tmp: Path, meta) -> dict | None:
+    """Move `tmp` into place if its text differs from what we have. Returns the change."""
+    final = epub_path(story["id"])
+    if not is_epub(tmp):
+        raise SourceError("Downloaded file is not a valid EPUB.")
+    new_hash = content_hash(tmp)
+    if new_hash == story["content_hash"] and final.exists():
+        return None  # site marker moved but text is identical (e.g. kudos/tags)
+    os.replace(tmp, final)
     if story["content_hash"] is None:
         kind = "added"
     elif meta.chapters > (story["chapters"] or 0):
@@ -110,6 +117,40 @@ async def _download_and_compare(story: dict, src, meta) -> dict | None:
     else:
         kind = "edited"
     return {"hash": new_hash, "kind": kind}
+
+
+async def ingest_epub(story_id: int, data: bytes, meta) -> dict:
+    """Store an EPUB the phone fetched itself (in-app AO3 browser or file import)."""
+    lock = _locks.setdefault(story_id, asyncio.Lock())
+    async with lock:
+        story = db.get_story(story_id)
+        if story is None:
+            raise KeyError(story_id)
+        now = time.time()
+        tmp = epub_path(story_id).with_suffix(".upload")
+        config.EPUB_DIR.mkdir(parents=True, exist_ok=True)
+        tmp.write_bytes(data)
+        try:
+            change = _store_if_changed(story, tmp, meta)
+        finally:
+            tmp.unlink(missing_ok=True)
+        fields = dict(
+            title=meta.title, author=meta.author, summary=meta.summary or story["summary"],
+            chapters=meta.chapters or story["chapters"],
+            total_chapters=meta.total_chapters, complete=int(meta.complete),
+            words=meta.words or story["words"], last_checked=now, error=None, error_count=0,
+        )
+        if meta.site_updated:
+            fields["site_updated"] = meta.site_updated
+        if story["site"] in SOURCES:
+            fields["next_check"] = now + _poll_seconds(story["site"])
+        if change:
+            fields.update(
+                content_hash=change["hash"], version=story["version"] + 1,
+                last_change=change["kind"], updated_at=now,
+            )
+        db.update_story(story_id, **fields)
+        return db.get_story(story_id)
 
 
 async def scheduler_loop() -> None:
