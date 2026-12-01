@@ -65,3 +65,24 @@ def test_upload_page_html_only(client):
     assert (s["site"], s["title"], s["chapters"], s["version"], s["has_epub"]) == ("ao3", "What the River Keeps", 2, 1, True)
     assert client.get(f"/stories/{s['id']}/epub", headers=H).status_code == 200
     assert client.post("/stories/upload", json={}, headers=H).status_code == 400
+
+
+def test_ao3_formatting_torture_page():
+    """Formatting AO3 stories really use: notes, work skins, embeds, comments, control chars."""
+    page = (FIXTURES / "ao3_torture.html").read_text()
+    meta = parse_work_page(page)
+    assert meta.author == "writer_one, writer_two"
+    data = build_epub(page, meta.title, meta.author, meta.summary, "https://archiveofourown.org/works/777")
+    with zipfile.ZipFile(BytesIO(data)) as z:
+        files = {n: z.read(n).decode() for n in z.namelist() if n.endswith((".xhtml", ".opf", ".xml"))}
+    for name, text in files.items():
+        minidom.parseString(text.encode())  # strict XML, like the reader
+    text = "\n".join(v for k, v in sorted(files.items()) if k.startswith("OEBPS/chapter"))
+    for needle in ("WORK BEGINNING NOTE", "CH1 BEGINNING NOTE", "CH1 END NOTE", "WORK END NOTE",
+                   "CH3 SUMMARY", "Hidden text", "Old center tag", "[Video: open in browser]"):
+        assert needle in text, needle
+    assert text.count("CH1 BEGINNING NOTE") == 1
+    assert "author comment" not in text and "\x0b" not in text and "<iframe" not in text
+    assert 'style="text-align: center"' in text and "color" not in text.split("<body>", 1)[1]
+    assert "https://archiveofourown.org/images/only.png" in text
+    assert "<h2>Chapter 3</h2>" in text  # no dangling colon
