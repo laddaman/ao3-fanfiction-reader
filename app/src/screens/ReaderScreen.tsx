@@ -16,8 +16,9 @@ type Props = NativeStackScreenProps<RootStackParamList, 'Reader'>;
 
 /** Everything that needs the reader context: toolbar, footer, sheets. */
 function ReaderChrome({
-  title, prefs, setPrefs, chromeVisible, onBack, chapter, percent,
+  title, prefs, setPrefs, chromeVisible, onBack, chapter, percent, children,
 }: {
+  children: React.ReactNode;
   title: string;
   prefs: ReaderPrefs;
   setPrefs: (p: ReaderPrefs) => void;
@@ -60,8 +61,13 @@ function ReaderChrome({
 
   return (
     <>
-      {chromeVisible ? (
-        <View style={[styles.toolbar, { backgroundColor: c.bg, borderColor: c.muted + '33' }]}>
+      {/* The toolbar keeps its strip even when hidden, so the page never sits under it
+          and hiding it doesn't make the text re-flow. */}
+      <View
+        pointerEvents={chromeVisible ? 'auto' : 'none'}
+        style={[styles.toolbar, { backgroundColor: c.bg, borderColor: chromeVisible ? c.muted + '33' : 'transparent' }]}
+      >
+        <View style={[styles.toolbarInner, { opacity: chromeVisible ? 1 : 0 }]}>
           <Pressable onPress={onBack} hitSlop={10} style={styles.tbBtn}>
             <Text style={[styles.tbText, { color: c.text, fontSize: 22 }]}>‹</Text>
           </Pressable>
@@ -73,7 +79,9 @@ function ReaderChrome({
             <Text style={[styles.tbText, { color: c.text }]}>Aa</Text>
           </Pressable>
         </View>
-      ) : null}
+      </View>
+
+      {children}
 
       <View pointerEvents="none" style={[styles.footer, { backgroundColor: c.bg }]}>
         <Text style={[styles.footerText, { color: c.muted }]} numberOfLines={1}>
@@ -108,6 +116,7 @@ export default function ReaderScreen({ route, navigation }: Props) {
   // Latest position, so switching Pages/Scroll (which re-opens the book) keeps your place.
   const lastCfi = useRef<string | undefined>(undefined);
   const [startCfi, setStartCfi] = useState<string | undefined>();
+  const [page, setPage] = useState<{ width: number; height: number } | null>(null);
 
   useEffect(() => {
     navigation.setOptions({ headerShown: false });
@@ -156,8 +165,27 @@ export default function ReaderScreen({ route, navigation }: Props) {
     <SafeAreaView style={{ flex: 1, backgroundColor: c.bg }} edges={['top', 'bottom']}>
       <StatusBar barStyle={prefs.mode === 'dark' ? 'light-content' : 'dark-content'} />
       <ReaderProvider>
-        <View style={{ flex: 1 }}>
+        <ReaderChrome
+          title={title}
+          prefs={prefs}
+          setPrefs={setPrefs}
+          chromeVisible={chromeVisible}
+          onBack={() => navigation.goBack()}
+          chapter={chapter}
+          percent={percent}
+        >
+          {/* The page fills exactly the space between the toolbar and the footer. */}
+          <View
+            style={{ flex: 1, overflow: 'hidden' }}
+            onLayout={(e) => {
+              const { width, height } = e.nativeEvent.layout;
+              setPage((p) => (p && p.width === width && p.height === height ? p : { width, height }));
+            }}
+          >
+            {page ? (
           <Reader
+            width={page.width}
+            height={page.height}
             key={prefs.layout}
             src={src}
             fileSystem={useFileSystem}
@@ -179,27 +207,17 @@ export default function ReaderScreen({ route, navigation }: Props) {
               if (section) setChapter({ label: section.label, href: section.href });
             }}
           />
-        </View>
-        <ReaderChrome
-          title={title}
-          prefs={prefs}
-          setPrefs={setPrefs}
-          chromeVisible={chromeVisible}
-          onBack={() => navigation.goBack()}
-          chapter={chapter}
-          percent={percent}
-        />
+            ) : null}
+          </View>
+        </ReaderChrome>
       </ReaderProvider>
     </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
-  toolbar: {
-    position: 'absolute', top: 0, left: 0, right: 0,
-    flexDirection: 'row', alignItems: 'center',
-    paddingHorizontal: 6, height: 48, borderBottomWidth: StyleSheet.hairlineWidth,
-  },
+  toolbar: { height: 48, borderBottomWidth: StyleSheet.hairlineWidth },
+  toolbarInner: { flex: 1, flexDirection: 'row', alignItems: 'center', paddingHorizontal: 6 },
   tbBtn: { paddingHorizontal: 12, paddingVertical: 8 },
   tbText: { fontSize: 18, fontWeight: '600' },
   title: { flex: 1, fontSize: 16, fontWeight: '600' },
