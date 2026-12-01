@@ -17,6 +17,9 @@ export type Story = {
   updated_at: number | null;
   last_checked: number | null;
   next_check: number | null;
+  site_updated_date: string | null;
+  downloaded_at: number | null;
+  last_result: 'no_update' | 'updated' | 'same_text' | null;
   error: string | null;
   has_epub: boolean;
 };
@@ -59,7 +62,10 @@ export const api = {
   list: () => request<Story[]>('/stories'),
   get: (id: number) => request<Story>(`/stories/${id}`),
   add: (url: string) => request<Story>('/stories', { method: 'POST', body: JSON.stringify({ url }) }),
-  refresh: (id: number) => request<{ queued: boolean }>(`/stories/${id}/refresh`, { method: 'POST' }),
+  refresh: (id: number, force = false) =>
+    request<{ result: 'no_update' | 'updated' | 'same_text'; story: Story }>(
+      `/stories/${id}/refresh${force ? '?force=true' : ''}`, { method: 'POST' }),
+  checkAll: () => request<{ queued: number; already_running: boolean }>('/stories/check-all', { method: 'POST' }),
   remove: (id: number) => request<void>(`/stories/${id}`, { method: 'DELETE' }),
   upload: (body: { epub_base64?: string; page_html?: string; story_id?: number }) =>
     request<Story>('/stories/upload', { method: 'POST', body: JSON.stringify(body) }),

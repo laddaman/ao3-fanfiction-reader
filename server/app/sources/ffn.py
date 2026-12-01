@@ -30,6 +30,7 @@ def meta_from_fff_json(data: dict) -> StoryMeta:
         summary=data.get("description", ""),
         fandoms=[f.strip() for f in str(data.get("category", "")).split(",") if f.strip()],
         site_updated=f"{data.get('dateUpdated', '')}|{chapters}",
+        updated_date=str(data.get('dateUpdated', '')),
     )
 
 

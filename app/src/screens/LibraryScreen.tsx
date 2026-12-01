@@ -79,6 +79,7 @@ export default function LibraryScreen({ navigation }: Props) {
   const [shelfData, setShelfData] = useState<ShelfData>({ shelves: [], members: {} });
   const [shelfStory, setShelfStory] = useState<LocalStory | null>(null);
   const [menuStory, setMenuStory] = useState<LocalStory | null>(null);
+  const [checking, setChecking] = useState<number | null>(null);
 
   useEffect(() => {
     loadShelves().then(setShelfData);
@@ -215,11 +216,45 @@ export default function LibraryScreen({ navigation }: Props) {
     ]);
   }
 
-  async function checkNow(s: LocalStory) {
+  const shortDate = (ts: number | null) =>
+    ts ? new Date(ts * 1000).toLocaleDateString([], { day: 'numeric', month: 'short', year: 'numeric' }) : 'unknown';
+
+  async function checkNow(s: LocalStory, force = false) {
+    setChecking(s.id);
     try {
-      await api.refresh(s.id);
-      Alert.alert('Checking for updates', 'The library will refresh when the download finishes.');
-      setTimeout(sync, 10000);
+      const { result, story } = await api.refresh(s.id, force);
+      const site = story.site === 'ffn' ? 'FanFiction.net' : 'AO3';
+      const siteDate = story.site_updated_date ? ` (${story.site_updated_date})` : '';
+      if (result === 'updated') {
+        await sync();
+        Alert.alert('Updated', `${story.title} has a new version. It's been downloaded.`);
+      } else if (result === 'same_text') {
+        Alert.alert('No changes to the story', `Downloaded ${site}'s copy again, but the story text is the same as yours.`);
+      } else {
+        Alert.alert(
+          'No update',
+          `${site} last updated it${siteDate}, and your copy (downloaded ${shortDate(story.downloaded_at)}) already has that version.`,
+        );
+      }
+      setStories((list) => list.map((x) => (x.id === s.id ? { ...x, ...story, fandoms: story.fandoms ?? x.fandoms } : x)));
+    } catch (e: any) {
+      Alert.alert('Could not check', e.message);
+    } finally {
+      setChecking(null);
+    }
+  }
+
+  async function checkAll() {
+    try {
+      const r = await api.checkAll();
+      Alert.alert(
+        r.already_running ? 'Already checking' : 'Checking all stories',
+        r.already_running
+          ? 'A check of all stories is already running.'
+          : `Checking ${r.queued} ${r.queued === 1 ? 'story' : 'stories'} one at a time, a few seconds apart. ` +
+            'Each check is a single page load; only stories that changed are downloaded.',
+      );
+      setTimeout(sync, Math.min(60000, 8000 * Math.max(1, r.queued)));
     } catch (e: any) {
       Alert.alert('Could not check', e.message);
     }
@@ -292,9 +327,16 @@ export default function LibraryScreen({ navigation }: Props) {
         <Text style={[styles.meta, { color: s.error ? c.warn : c.muted }]} numberOfLines={3}>
           {s.error
             ? `⚠ ${s.error}${retryText(s.next_check)}`
-            : s.localVersion === null
-              ? 'Downloading…'
-              : `${s.last_change ? CHANGE_LABEL[s.last_change] : 'Updated'} ${ago(s.updated_at)}`}
+            : checking === s.id
+              ? 'Checking…'
+              : s.localVersion === null
+                ? 'Downloading…'
+                : s.site === 'file'
+                  ? 'Imported file'
+                  : [s.last_checked ? `Checked ${ago(s.last_checked)}` : null,
+                     s.site_updated_date ? `${s.site === 'ffn' ? 'FFN' : 'AO3'} updated ${s.site_updated_date}` : null,
+                    ].filter(Boolean).join(' · ') ||
+                    `${s.last_change ? CHANGE_LABEL[s.last_change] : 'Updated'} ${ago(s.updated_at)}`}
         </Text>
         {s.localVersion !== null && !s.error ? (
           <View style={[styles.bar, { backgroundColor: c.border }]}>
@@ -417,7 +459,12 @@ export default function LibraryScreen({ navigation }: Props) {
   const menuItems = menuStory
     ? [
         { label: 'Shelves…', onPress: () => setShelfStory(menuStory) },
-        ...(menuStory.site !== 'file' ? [{ label: 'Check for updates now', onPress: () => checkNow(menuStory) }] : []),
+        ...(menuStory.site !== 'file'
+          ? [
+              { label: 'Check for updates now', onPress: () => checkNow(menuStory) },
+              { label: 'Re-download anyway', onPress: () => checkNow(menuStory, true) },
+            ]
+          : []),
         ...(menuStory.site === 'ao3' ? [{ label: 'Download in app (AO3)', onPress: () => openInApp(menuStory) }] : []),
         { label: 'Remove from library', danger: true, onPress: () => confirmRemove(menuStory) },
       ]
@@ -438,6 +485,17 @@ export default function LibraryScreen({ navigation }: Props) {
           onSubmitEditing={add}
         />
         <Button title="Add" onPress={add} />
+      </View>
+      <View style={styles.checkRow}>
+        <Text style={{ color: c.muted, fontSize: 12, flex: 1 }} numberOfLines={1}>
+          {(() => {
+            const t = Math.max(0, ...stories.map((x) => x.last_checked ?? 0));
+            return t ? `Last check ${ago(t)}` : '';
+          })()}
+        </Text>
+        <Pressable onPress={checkAll} hitSlop={8}>
+          <Text style={{ color: c.accent, fontWeight: '600', fontSize: 13 }}>↻ Check all for updates</Text>
+        </Pressable>
       </View>
       <View style={[styles.segment, { borderColor: c.border }]}>
         {(['shelves', 'fandoms', 'status'] as View3[]).map((v) => (
@@ -475,6 +533,7 @@ export default function LibraryScreen({ navigation }: Props) {
 const styles = StyleSheet.create({
   addRow: { flexDirection: 'row', padding: 12, paddingBottom: 8, gap: 8, alignItems: 'center' },
   input: { flex: 1, borderWidth: 1, borderRadius: 8, padding: 10 },
+  checkRow: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 14, paddingBottom: 6 },
   segment: { flexDirection: 'row', marginHorizontal: 12, marginBottom: 6, borderWidth: 1, borderRadius: 10, overflow: 'hidden' },
   segBtn: { flex: 1, paddingVertical: 7, alignItems: 'center' },
   segText: { fontSize: 14, fontWeight: '600' },

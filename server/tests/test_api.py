@@ -59,3 +59,38 @@ def test_old_database_gets_fandoms_column(tmp_path, monkeypatch):
     db.init()
     s = db.get_story(1)
     assert s["title"] == "Kept" and s["fandoms"] == "[]"
+
+
+def test_refresh_reports_result(tmp_data, monkeypatch):
+    from app import updater
+    from app.sources.base import RateLimited
+
+    monkeypatch.setattr(config, "API_TOKEN", "tok")
+    monkeypatch.setattr(config, "DISABLE_SCHEDULER", True)
+    outcomes = iter(["no_update", "bump", "limited"])
+
+    async def fake_check(story_id, force=False):
+        from app import db
+        o = next(outcomes)
+        if o == "limited":
+            raise RateLimited(300)
+        s = db.get_story(story_id)
+        if o == "bump":
+            db.update_story(story_id, version=s["version"] + 1, last_result="updated")
+        else:
+            db.update_story(story_id, last_result="no_update", site_updated_date="2026-11-20")
+        return db.get_story(story_id)
+
+    monkeypatch.setattr(updater, "check_story", fake_check)
+    monkeypatch.setattr(main, "_check_quietly", _noop)
+    with TestClient(main.app) as c:
+        sid = c.post("/stories", json={"url": "https://archiveofourown.org/works/5"}, headers=H).json()["id"]
+        r = c.post(f"/stories/{sid}/refresh", headers=H).json()
+        assert r["result"] == "no_update" and r["story"]["site_updated_date"] == "2026-11-20"
+        assert c.post(f"/stories/{sid}/refresh", headers=H).json()["result"] == "updated"
+        r = c.post(f"/stories/{sid}/refresh", headers=H)
+        assert r.status_code == 429 and "refusing" in r.json()["detail"]
+
+
+async def _noop(*args, **kwargs):
+    pass

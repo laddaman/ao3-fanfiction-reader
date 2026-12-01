@@ -14,7 +14,7 @@ from pydantic import BaseModel
 from . import config, db, updater
 from .epubmeta import read_epub
 from .sources.ao3 import parse_work_page
-from .sources.base import SourceError
+from .sources.base import RateLimited, SourceError
 from .email_webhook import ao3_work_ids, extract_text
 from .sources.registry import SOURCES, identify
 
@@ -49,7 +49,7 @@ def public(story: dict) -> dict:
     keys = (
         "id", "site", "url", "title", "author", "summary", "chapters", "total_chapters",
         "complete", "words", "version", "last_change", "updated_at", "last_checked", "next_check",
-        "error",
+        "error", "site_updated_date", "downloaded_at", "last_result",
     )
     out = {k: story[k] for k in keys}
     out["complete"] = bool(out["complete"])
@@ -117,14 +117,60 @@ def get_story(story_id: int):
 
 
 @app.post("/stories/{story_id}/refresh", dependencies=auth)
-async def refresh_story(story_id: int, bg: BackgroundTasks):
+async def refresh_story(story_id: int, force: bool = False):
+    """Check one story now and say what happened.
+
+    Normally one page load: if the site's "updated" date hasn't moved since our download,
+    nothing is downloaded. `force=true` re-downloads regardless (for silent edits).
+    """
     story = db.get_story(story_id)
     if not story:
         raise HTTPException(404)
     if story["site"] == "file":
         raise HTTPException(400, "Imported files have no site to check for updates.")
-    bg.add_task(_check_quietly, story_id, True)
-    return {"queued": True}
+    before = story["version"]
+    try:
+        updated = await updater.check_story(story_id, force=force)
+    except RateLimited as e:
+        raise HTTPException(429, f"{story['site'].upper()} is refusing requests right now. "
+                                 f"Try again in about {max(1, round(e.retry_after / 60))} min.")
+    except SourceError as e:
+        raise HTTPException(502, str(e))
+    except KeyError:
+        raise HTTPException(404)
+    return {
+        "result": "updated" if updated["version"] > before else (updated["last_result"] or "no_update"),
+        "story": public(updated),
+    }
+
+
+_check_all_running = False
+
+
+@app.post("/stories/check-all", dependencies=auth)
+async def check_all(bg: BackgroundTasks):
+    """Check every story once, one at a time (the per-site gap spaces requests out)."""
+    global _check_all_running
+    ids = [s["id"] for s in db.list_stories() if s["site"] != "file"]
+    if _check_all_running:
+        return {"queued": 0, "already_running": True}
+
+    async def run():
+        global _check_all_running
+        _check_all_running = True
+        try:
+            for sid in ids:
+                try:
+                    await updater.check_story(sid)
+                except RateLimited:
+                    break  # stop for now; the scheduler retries later
+                except Exception:  # noqa: BLE001 - recorded on the story
+                    pass
+        finally:
+            _check_all_running = False
+
+    bg.add_task(run)
+    return {"queued": len(ids), "already_running": False}
 
 
 @app.delete("/stories/{story_id}", dependencies=auth, status_code=204)

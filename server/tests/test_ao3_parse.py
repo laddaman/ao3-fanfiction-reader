@@ -49,3 +49,8 @@ def test_parse_retry_after():
     assert parse_retry_after(None) == 300
     assert parse_retry_after("garbage") == 300
     assert 500 < parse_retry_after(formatdate(time.time() + 600, usegmt=True)) <= 601
+
+
+def test_updated_date():
+    meta = parse_work_page((FIXTURES / "ao3_work.html").read_text())
+    assert meta.updated_date == "2026-11-29"

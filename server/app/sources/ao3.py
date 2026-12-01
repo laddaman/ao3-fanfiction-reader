@@ -64,6 +64,7 @@ def parse_work_page(html: str) -> StoryMeta:
         summary=summary_el.get_text("\n", strip=True) if summary_el else "",
         fandoms=fandoms,
         site_updated=site_updated,
+        updated_date=status_value.get_text(strip=True) if status_value else "",
         extra={"epub_url": epub_link},
     )
 

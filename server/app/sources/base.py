@@ -27,6 +27,8 @@ class StoryMeta:
     fandoms: list[str] = field(default_factory=list)
     # Any string that changes when the site considers the story updated.
     site_updated: str = ""
+    # Human-readable date the site says the story was last updated (e.g. "2026-11-29").
+    updated_date: str = ""
     extra: dict = field(default_factory=dict)
 
 
@@ -39,9 +41,13 @@ class HostThrottle:
         self._last = 0.0
         self._blocked_until = 0.0
 
-    async def wait(self) -> None:
+    async def wait(self, max_block_wait: float = 30) -> None:
         async with self._lock:
             now = time.monotonic()
+            blocked = self._blocked_until - now
+            if blocked > max_block_wait:
+                # The site told us to back off. Waiting here would only pile up requests.
+                raise RateLimited(blocked)
             delay = max(self._last + self.min_gap, self._blocked_until) - now
             if delay > 0:
                 await asyncio.sleep(delay)

@@ -53,15 +53,21 @@ async def check_story(story_id: int, force: bool = False) -> dict:
                 words=meta.words, last_checked=now, error=None, error_count=0,
                 next_check=now + _poll_seconds(story["site"]),
             )
+            if meta.updated_date:
+                fields["site_updated_date"] = meta.updated_date
             have_file = epub_path(story_id).exists()
             if force or not have_file or meta.site_updated != story["site_updated"]:
                 change = await _download_and_compare(story, src, meta)
-                fields.update(site_updated=meta.site_updated, chapters=meta.chapters)
+                fields.update(site_updated=meta.site_updated, chapters=meta.chapters, downloaded_at=now,
+                              last_result="updated" if change else "same_text")
                 if change:
                     fields.update(
                         content_hash=change["hash"], version=story["version"] + 1,
                         last_change=change["kind"], updated_at=now,
                     )
+            else:
+                # One page load, nothing changed since our download: no download needed.
+                fields["last_result"] = "no_update"
             if db.get_story(story_id) is None:
                 # Removed while we were downloading: discard instead of resurrecting it.
                 epub_path(story_id).unlink(missing_ok=True)
@@ -147,7 +153,10 @@ async def ingest_epub(story_id: int, data: bytes, meta) -> dict:
             chapters=meta.chapters or story["chapters"],
             total_chapters=meta.total_chapters, complete=int(meta.complete),
             words=meta.words or story["words"], last_checked=now, error=None, error_count=0,
+            downloaded_at=now, last_result="updated" if change else "same_text",
         )
+        if meta.updated_date:
+            fields["site_updated_date"] = meta.updated_date
         if meta.site_updated:
             fields["site_updated"] = meta.site_updated
         if story["site"] in SOURCES:

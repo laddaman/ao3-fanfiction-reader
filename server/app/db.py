@@ -20,6 +20,9 @@ CREATE TABLE IF NOT EXISTS stories (
     complete      INTEGER DEFAULT 0,
     words         INTEGER,
     site_updated  TEXT,                    -- site's own "updated" marker
+    site_updated_date TEXT,                -- site's human-readable updated date
+    downloaded_at REAL,                    -- when our EPUB was last (re)downloaded
+    last_result   TEXT,                    -- outcome of last check: no_update | updated | same_text
     content_hash  TEXT,                    -- hash of chapter text inside the epub
     version       INTEGER DEFAULT 0,       -- bumps whenever the epub content changes
     last_change   TEXT,                    -- 'new_chapter' | 'edited' | 'added'
@@ -45,8 +48,10 @@ def init() -> None:
         c.executescript(SCHEMA)
         # Columns added after the first release: add them to existing databases.
         cols = {r[1] for r in c.execute("PRAGMA table_info(stories)")}
-        if "fandoms" not in cols:
-            c.execute("ALTER TABLE stories ADD COLUMN fandoms TEXT DEFAULT '[]'")
+        for name, decl in (("fandoms", "TEXT DEFAULT '[]'"), ("site_updated_date", "TEXT"),
+                           ("downloaded_at", "REAL"), ("last_result", "TEXT")):
+            if name not in cols:
+                c.execute(f"ALTER TABLE stories ADD COLUMN {name} {decl}")
 
 
 @contextmanager
