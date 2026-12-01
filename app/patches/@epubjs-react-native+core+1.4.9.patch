@@ -1,0 +1,104 @@
+diff --git a/node_modules/@epubjs-react-native/core/lib/commonjs/View.js b/node_modules/@epubjs-react-native/core/lib/commonjs/View.js
+index 7186137..58cb7e1 100644
+--- a/node_modules/@epubjs-react-native/core/lib/commonjs/View.js
++++ b/node_modules/@epubjs-react-native/core/lib/commonjs/View.js
+@@ -438,6 +438,7 @@ function View({
+   }, /*#__PURE__*/_react.default.createElement(_GestureHandler.GestureHandler, {
+     width: width,
+     height: height,
++    enableSwipe: enableSwipe,
+     onSingleTap: () => {
+       onPress();
+       onSingleTap();
+diff --git a/node_modules/@epubjs-react-native/core/lib/commonjs/utils/GestureHandler.js b/node_modules/@epubjs-react-native/core/lib/commonjs/utils/GestureHandler.js
+index 6399d97..ce9aedd 100644
+--- a/node_modules/@epubjs-react-native/core/lib/commonjs/utils/GestureHandler.js
++++ b/node_modules/@epubjs-react-native/core/lib/commonjs/utils/GestureHandler.js
+@@ -18,6 +18,7 @@ function GestureHandler({
+   onSwipeUp,
+   onSwipeDown,
+   onLongPress,
++  enableSwipe = true,
+   children
+ }) {
+   const singleTap = _reactNativeGestureHandler.Gesture.Tap().runOnJS(true).maxDuration(250).cancelsTouchesInView(false).onStart(onSingleTap);
+@@ -27,6 +28,9 @@ function GestureHandler({
+   const swipeRight = _reactNativeGestureHandler.Gesture.Fling().runOnJS(true).direction(_reactNative.I18nManager.isRTL ? _reactNativeGestureHandler.Directions.LEFT : _reactNativeGestureHandler.Directions.RIGHT).onStart(onSwipeRight);
+   const swipeUp = _reactNativeGestureHandler.Gesture.Fling().runOnJS(true).direction(_reactNativeGestureHandler.Directions.UP).onStart(onSwipeUp);
+   const swipeDown = _reactNativeGestureHandler.Gesture.Fling().runOnJS(true).direction(_reactNativeGestureHandler.Directions.DOWN).onStart(onSwipeDown);
++  // Fling recognisers grab fast vertical flicks, which kills the WebView's own momentum
++  // scrolling. Only install them when swiping is actually wanted (paginated mode).
++  const gestures = enableSwipe ? [swipeLeft, swipeRight, swipeUp, swipeDown, longPress, doubleTap, singleTap] : [longPress, doubleTap, singleTap];
+   let lastTap = null;
+   let timer;
+   const handleDoubleTap = () => {
+@@ -49,7 +53,7 @@ function GestureHandler({
+         flex: 1
+       }
+     }, /*#__PURE__*/_react.default.createElement(_reactNativeGestureHandler.GestureDetector, {
+-      gesture: _reactNativeGestureHandler.Gesture.Exclusive(swipeLeft, swipeRight, swipeUp, swipeDown, longPress, doubleTap, singleTap)
++      gesture: _reactNativeGestureHandler.Gesture.Exclusive(...gestures)
+     }, /*#__PURE__*/_react.default.createElement(_reactNativeGestureHandler.TouchableWithoutFeedback, {
+       style: {
+         width,
+@@ -64,7 +68,7 @@ function GestureHandler({
+       flex: 1
+     }
+   }, /*#__PURE__*/_react.default.createElement(_reactNativeGestureHandler.GestureDetector, {
+-    gesture: _reactNativeGestureHandler.Gesture.Exclusive(swipeLeft, swipeRight, swipeUp, swipeDown, longPress, doubleTap, singleTap)
++    gesture: _reactNativeGestureHandler.Gesture.Exclusive(...gestures)
+   }, /*#__PURE__*/_react.default.createElement(_reactNative.View, {
+     style: {
+       width,
+diff --git a/node_modules/@epubjs-react-native/core/lib/module/View.js b/node_modules/@epubjs-react-native/core/lib/module/View.js
+index 1b9e0d2..9327b25 100644
+--- a/node_modules/@epubjs-react-native/core/lib/module/View.js
++++ b/node_modules/@epubjs-react-native/core/lib/module/View.js
+@@ -429,6 +429,7 @@ export function View({
+   }, /*#__PURE__*/React.createElement(GestureHandler, {
+     width: width,
+     height: height,
++    enableSwipe: enableSwipe,
+     onSingleTap: () => {
+       onPress();
+       onSingleTap();
+diff --git a/node_modules/@epubjs-react-native/core/lib/module/utils/GestureHandler.js b/node_modules/@epubjs-react-native/core/lib/module/utils/GestureHandler.js
+index 4aea733..1adc2e4 100644
+--- a/node_modules/@epubjs-react-native/core/lib/module/utils/GestureHandler.js
++++ b/node_modules/@epubjs-react-native/core/lib/module/utils/GestureHandler.js
+@@ -11,6 +11,7 @@ export function GestureHandler({
+   onSwipeUp,
+   onSwipeDown,
+   onLongPress,
++  enableSwipe = true,
+   children
+ }) {
+   const singleTap = Gesture.Tap().runOnJS(true).maxDuration(250).cancelsTouchesInView(false).onStart(onSingleTap);
+@@ -20,6 +21,9 @@ export function GestureHandler({
+   const swipeRight = Gesture.Fling().runOnJS(true).direction(I18nManager.isRTL ? Directions.LEFT : Directions.RIGHT).onStart(onSwipeRight);
+   const swipeUp = Gesture.Fling().runOnJS(true).direction(Directions.UP).onStart(onSwipeUp);
+   const swipeDown = Gesture.Fling().runOnJS(true).direction(Directions.DOWN).onStart(onSwipeDown);
++  // Fling recognisers grab fast vertical flicks, which kills the WebView's own momentum
++  // scrolling. Only install them when swiping is actually wanted (paginated mode).
++  const gestures = enableSwipe ? [swipeLeft, swipeRight, swipeUp, swipeDown, longPress, doubleTap, singleTap] : [longPress, doubleTap, singleTap];
+   let lastTap = null;
+   let timer;
+   const handleDoubleTap = () => {
+@@ -42,7 +46,7 @@ export function GestureHandler({
+         flex: 1
+       }
+     }, /*#__PURE__*/React.createElement(GestureDetector, {
+-      gesture: Gesture.Exclusive(swipeLeft, swipeRight, swipeUp, swipeDown, longPress, doubleTap, singleTap)
++      gesture: Gesture.Exclusive(...gestures)
+     }, /*#__PURE__*/React.createElement(TouchableWithoutFeedback, {
+       style: {
+         width,
+@@ -57,7 +61,7 @@ export function GestureHandler({
+       flex: 1
+     }
+   }, /*#__PURE__*/React.createElement(GestureDetector, {
+-    gesture: Gesture.Exclusive(swipeLeft, swipeRight, swipeUp, swipeDown, longPress, doubleTap, singleTap)
++    gesture: Gesture.Exclusive(...gestures)
+   }, /*#__PURE__*/React.createElement(View, {
+     style: {
+       width,
