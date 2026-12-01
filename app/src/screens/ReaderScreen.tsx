@@ -26,7 +26,7 @@ function ReaderChrome({
   chapter: { label: string; href: string } | null;
   percent: number;
 }) {
-  const { changeFontSize, changeTheme, toc, goToLocation, isRendering } = useReader();
+  const { changeFontSize, changeTheme, toc, goToLocation, isRendering, injectJavascript } = useReader();
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [tocOpen, setTocOpen] = useState(false);
   const c = PALETTES[prefs.mode];
@@ -34,6 +34,16 @@ function ReaderChrome({
   // Apply saved text size once the book has rendered.
   useEffect(() => {
     if (!isRendering) changeFontSize(`${prefs.size}%`);
+    // Scroll mode: start loading the next/previous chapter several screens before you reach
+    // it (epub.js defaults to 500px), so a fast fling never runs into a gap.
+    if (!isRendering && prefs.layout === 'scroll') {
+      injectJavascript(`
+        try {
+          var m = rendition && rendition.manager;
+          if (m && m.settings) { m.settings.offset = Math.max(4000, window.innerHeight * 5); m.check && m.check(); }
+        } catch (e) {}
+        true;`);
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isRendering]);
 
@@ -157,6 +167,9 @@ export default function ReaderScreen({ route, navigation }: Props) {
             manager={scroll ? 'continuous' : 'default'}
             enableSwipe={!scroll}
             onSingleTap={() => setChromeVisible((v) => !v)}
+            // No "Opening…" screen: just the page background until the text appears.
+            renderOpeningBookComponent={() => <View style={{ flex: 1, backgroundColor: c.bg }} />}
+            renderLoadingFileComponent={() => <View style={{ flex: 1, backgroundColor: c.bg }} />}
             onLocationChange={(_total, loc, progress, section) => {
               if (loc?.start?.cfi) {
                 lastCfi.current = loc.start.cfi;
