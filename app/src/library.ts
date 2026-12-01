@@ -54,6 +54,7 @@ async function decorate(stories: Story[]): Promise<LocalStory[]> {
       const pos = await getPosition(s.id);
       return {
         ...s,
+        fandoms: Array.isArray(s.fandoms) ? s.fandoms : [],
         localVersion: localVersion(s.id),
         // "Unread" = an update arrived that the user hasn't opened yet (not the first download).
         unread: seen > 0 && s.version > seen,

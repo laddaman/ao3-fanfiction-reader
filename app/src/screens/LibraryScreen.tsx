@@ -368,11 +368,12 @@ export default function LibraryScreen({ navigation }: Props) {
     );
   } else if (view === 'fandoms') {
     content = filter.kind === 'fandom' ? (
-      <FlatList data={filtered} keyExtractor={(s) => String(s.id)} renderItem={renderStory}
+      <FlatList key="fandom-stories" data={filtered} keyExtractor={(s) => String(s.id)} renderItem={renderStory}
         ListHeaderComponent={<View>{backTo('All fandoms')}<Text style={[styles.groupTitle, { color: c.text }]}>{filter.name}</Text></View>}
         refreshControl={refresh} ListEmptyComponent={empty} />
     ) : (
       <FlatList
+        key="fandom-grid"
         data={fandomCards}
         keyExtractor={([name]) => name}
         numColumns={2}
