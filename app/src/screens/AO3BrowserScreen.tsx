@@ -16,37 +16,75 @@ import { useColors } from '../theme';
 
 type Props = NativeStackScreenProps<RootStackParamList, 'AO3Browser'>;
 
-// Runs inside the AO3 page. Reports whether this is a work page with an EPUB link.
-const PROBE = `
-(function () {
-  var link = Array.prototype.find.call(document.querySelectorAll('li.download a'),
-    function (a) { return a.textContent.trim().toUpperCase() === 'EPUB'; });
-  window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'probe', hasEpub: !!link,
-    title: (document.querySelector('h2.title') || {}).textContent || '' }));
-})(); true;`;
+// Helpers injected into the AO3 page.
+const FIND = `
+  function epubLink() {
+    var links = Array.prototype.slice.call(document.querySelectorAll('a[href]'));
+    var a = links.find(function (a) {
+      return /\\/downloads\\/\\d+\\/[^?#]*\\.epub(\\?|$)/i.test(a.getAttribute('href') || '');
+    });
+    return a ? a.href : null;
+  }
+  function workId() {
+    var m = location.pathname.match(/\\/works\\/(\\d+)/);
+    return m && document.querySelector('#workskin, #chapters, h2.title') ? m[1] : null;
+  }`;
 
-// Fetches the EPUB using this page's own session (so a passed check carries over).
+// Gets the story using this page's own session (so a passed check carries over).
+// Uses AO3's EPUB if offered; otherwise fetches the full work as one page and the
+// server turns that into an EPUB. Reports each step so problems are visible.
 const DOWNLOAD = `
 (function () {
   function send(m) { window.ReactNativeWebView.postMessage(JSON.stringify(m)); }
-  var link = Array.prototype.find.call(document.querySelectorAll('li.download a'),
-    function (a) { return a.textContent.trim().toUpperCase() === 'EPUB'; });
-  if (!link) { send({ type: 'error', message: 'No EPUB download link on this page.' }); return; }
-  fetch(link.href, { credentials: 'include' })
-    .then(function (r) {
-      if (!r.ok) throw new Error('AO3 answered ' + r.status + '. Try again in a minute.');
-      return r.blob();
-    })
-    .then(function (blob) {
-      var reader = new FileReader();
-      reader.onload = function () {
-        send({ type: 'epub', base64: String(reader.result).split(',')[1],
-               html: document.documentElement.outerHTML });
-      };
-      reader.onerror = function () { send({ type: 'error', message: 'Could not read the download.' }); };
-      reader.readAsDataURL(blob);
-    })
-    .catch(function (e) { send({ type: 'error', message: String(e.message || e) }); });
+  ${FIND}
+  var id = workId();
+  if (!id) {
+    send({ type: 'error', message: 'This doesn\\'t look like a story page. Open the story itself (not a list, search or tag page). ' +
+      'If AO3 is showing a check, an adult-content warning or a "Retry later" page, get past that first.' });
+    return;
+  }
+  function check(r) {
+    if (!r.ok) throw new Error('AO3 answered ' + r.status + (r.status === 429 || r.status === 503
+      ? ' (too many requests). Wait a few minutes and try again.' : '.'));
+    return r;
+  }
+  function fullPage() {
+    send({ type: 'status', text: 'Getting the full story text from AO3…' });
+    return fetch('/works/' + id + '?view_adult=true&view_full_work=true', { credentials: 'include' })
+      .then(check).then(function (r) { return r.text(); })
+      .then(function (html) {
+        if (html.indexOf('id="chapters"') < 0) throw new Error('AO3 returned a page without the story ' +
+          '(it may be asking for a check). Reload the page, get past it, then try again.');
+        send({ type: 'page', html: html });
+      });
+  }
+  var epub = epubLink();
+  var job = !epub ? fullPage() : (function () {
+    send({ type: 'status', text: 'Downloading EPUB from AO3…' });
+    return fetch(epub, { credentials: 'include' }).then(check).then(function (r) {
+      if ((r.headers.get('content-type') || '').indexOf('html') >= 0) return fullPage();
+      return r.blob().then(function (blob) {
+        send({ type: 'status', text: 'Downloaded ' + Math.round(blob.size / 1024) + ' KB. Preparing…' });
+        return new Promise(function (resolve, reject) {
+          var reader = new FileReader();
+          reader.onload = function () {
+            send({ type: 'epub', base64: String(reader.result).split(',')[1], html: document.documentElement.outerHTML });
+            resolve();
+          };
+          reader.onerror = function () { reject(new Error('Could not read the download.')); };
+          reader.readAsDataURL(blob);
+        });
+      });
+    }).catch(function () { return fullPage(); });  // any EPUB problem: fall back to the page
+  })();
+  job.catch(function (e) { send({ type: 'error', message: String(e.message || e) }); });
+})(); true;`;
+
+// Runs inside the AO3 page after each load. Reports whether this is a story page.
+const PROBE = `
+(function () {
+  ${FIND}
+  window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'probe', hasEpub: !!workId() }));
 })(); true;`;
 
 export default function AO3BrowserScreen({ route, navigation }: Props) {
@@ -56,12 +94,30 @@ export default function AO3BrowserScreen({ route, navigation }: Props) {
   const web = useRef<any>(null);
   const [onWork, setOnWork] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [status, setStatus] = useState<string | null>(null);
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const autoTried = useRef(false);
+
+  const finish = (message?: string) => {
+    if (timer.current) clearTimeout(timer.current);
+    setSaving(false);
+    setStatus(message ?? null);
+  };
 
   const save = () => {
     if (saving) return;
+    if (!web.current) {
+      Alert.alert('Not ready', 'The page is still loading. Try again in a moment.');
+      return;
+    }
     setSaving(true);
-    web.current?.injectJavaScript(DOWNLOAD);
+    setStatus('Starting…');
+    // Never leave the spinner running forever.
+    timer.current = setTimeout(() => {
+      finish('Timed out.');
+      Alert.alert('Could not save', 'Nothing came back from the page after 90 seconds. Check your connection and try again.');
+    }, 90000);
+    web.current.injectJavaScript(DOWNLOAD);
   };
 
   useLayoutEffect(() => {
@@ -71,7 +127,7 @@ export default function AO3BrowserScreen({ route, navigation }: Props) {
         saving ? (
           <ActivityIndicator />
         ) : (
-          <Pressable onPress={save} disabled={!onWork} hitSlop={10}>
+          <Pressable onPress={save} hitSlop={10}>
             <Text style={{ color: onWork ? c.accent : c.muted, fontSize: 16, fontWeight: '600' }}>
               Save to library
             </Text>
@@ -95,22 +151,29 @@ export default function AO3BrowserScreen({ route, navigation }: Props) {
         autoTried.current = true;
         save();
       }
+    } else if (msg.type === 'status') {
+      setStatus(msg.text);
     } else if (msg.type === 'error') {
-      setSaving(false);
+      finish('Failed.');
       Alert.alert('Could not save', msg.message);
-    } else if (msg.type === 'epub') {
+    } else if (msg.type === 'epub' || msg.type === 'page') {
       try {
-        const story = await api.upload({ epub_base64: msg.base64, page_html: msg.html, story_id: storyId });
+        setStatus(msg.type === 'page' ? 'Sending to your server to make the EPUB…' : 'Sending to your server…');
+        const story = await api.upload(
+          msg.type === 'epub'
+            ? { epub_base64: msg.base64, page_html: msg.html, story_id: storyId }
+            : { page_html: msg.html, story_id: storyId },
+        );
         await syncLibrary();
         librarySignal.emit();
-        setSaving(false);
+        finish('Saved.');
         Alert.alert('Saved', `${story.title ?? 'Story'} is in your library.`, [
           { text: 'Keep browsing' },
           { text: 'Read now', onPress: () => navigation.replace('Reader', { storyId: story.id }) },
         ]);
       } catch (err: any) {
-        setSaving(false);
-        Alert.alert('Could not save', err.message);
+        finish('Failed.');
+        Alert.alert('Could not save', `Got the story from AO3, but your server didn't accept it: ${err.message}`);
       }
     }
   }
@@ -126,11 +189,17 @@ export default function AO3BrowserScreen({ route, navigation }: Props) {
           If AO3 asks you to confirm you're not a bot, do that. The story saves by itself once it loads.
         </Text>
       ) : null}
+      {status ? (
+        <Text style={[styles.hint, { color: c.text, borderColor: c.border }]}>{status}</Text>
+      ) : null}
       <WebView
         ref={web}
         source={{ uri: start }}
         onMessage={onMessage}
-        onLoadEnd={() => web.current?.injectJavaScript(PROBE)}
+        onLoadEnd={() => {
+          if (!saving) setStatus(null);
+          web.current?.injectJavaScript(PROBE);
+        }}
         sharedCookiesEnabled
         thirdPartyCookiesEnabled
         domStorageEnabled

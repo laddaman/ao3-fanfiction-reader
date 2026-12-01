@@ -68,7 +68,9 @@ class AddStory(BaseModel):
 
 
 class UploadEpub(BaseModel):
-    epub_base64: str
+    # Either the EPUB itself, or (when AO3 offers no EPUB) the full-work page HTML
+    # in page_html, from which the server builds one.
+    epub_base64: str | None = None
     # HTML of the AO3 work page the EPUB was fetched from (gives accurate metadata).
     page_html: str | None = None
     # Existing story to update; omitted for a new import.
@@ -175,6 +177,8 @@ async def email_webhook(request: Request, bg: BackgroundTasks, secret: str = "")
 @app.post("/stories/upload", dependencies=auth)
 async def upload_epub(body: UploadEpub):
     """EPUB fetched by the phone (in-app AO3 browser) or picked from its files."""
+    if not body.epub_base64:
+        return await _upload_from_page(body)
     try:
         data = base64.b64decode(body.epub_base64, validate=True)
     except (binascii.Error, ValueError):
@@ -210,6 +214,37 @@ async def upload_epub(body: UploadEpub):
         db.update_story(story["id"], next_check=1e18)
 
     try:
+        return public(await updater.ingest_epub(story["id"], data, meta))
+    except SourceError as e:
+        raise HTTPException(400, str(e))
+
+
+async def _upload_from_page(body: UploadEpub):
+    """Build the EPUB from a full-work AO3 page the phone loaded."""
+    import re
+    from .epubbuild import build_epub
+
+    if not body.page_html:
+        raise HTTPException(400, "Send epub_base64 or page_html.")
+    try:
+        meta = parse_work_page(body.page_html)
+    except SourceError as e:
+        raise HTTPException(400, str(e))
+    if body.story_id is not None:
+        story = db.get_story(body.story_id)
+        if not story:
+            raise HTTPException(404)
+        work_id = story["site_id"]
+    else:
+        m = re.search(r'/works/(\d+)', body.page_html)
+        if not m:
+            raise HTTPException(400, "Couldn't tell which AO3 work this page is.")
+        work_id = m.group(1)
+        story = db.find_story("ao3", work_id) or db.get_story(
+            db.insert_story("ao3", work_id, SOURCES["ao3"].canonical_url(work_id)))
+    try:
+        data = build_epub(body.page_html, meta.title, meta.author, meta.summary,
+                          SOURCES["ao3"].canonical_url(work_id))
         return public(await updater.ingest_epub(story["id"], data, meta))
     except SourceError as e:
         raise HTTPException(400, str(e))

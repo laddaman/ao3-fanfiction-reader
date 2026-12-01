@@ -35,6 +35,11 @@ def b64(path):
 def client(tmp_data, monkeypatch):
     monkeypatch.setattr(config, "API_TOKEN", "tok")
     monkeypatch.setattr(config, "DISABLE_SCHEDULER", True)
+
+    async def no_network(story_id, force):  # adding a story must not contact AO3 in tests
+        pass
+
+    monkeypatch.setattr(main, "_check_quietly", no_network)
     with TestClient(main.app) as c:
         yield c
 

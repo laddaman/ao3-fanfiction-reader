@@ -7,6 +7,7 @@ import httpx
 from bs4 import BeautifulSoup
 
 from .. import config
+from ..epubbuild import build_epub
 from .base import HostThrottle, RateLimited, Source, SourceError, StoryMeta
 
 BASE = "https://archiveofourown.org"
@@ -44,12 +45,12 @@ def parse_work_page(html: str) -> StoryMeta:
         if a.get_text(strip=True).upper() == "EPUB":
             epub_link = urljoin(BASE, a["href"])
             break
-    if not epub_link:
-        raise SourceError("No EPUB download link on the work page.")
-
-    # The download URL carries ?updated_at=<unix>, which AO3 bumps on every update.
-    m = re.search(r"updated_at=(\d+)", epub_link)
-    site_updated = m.group(1) if m else (status_value.get_text(strip=True) if status_value else "")
+    # Any download link carries ?updated_at=<unix>, which AO3 bumps on every update.
+    # (AO3 sometimes offers only HTML, so the EPUB link may be missing.)
+    any_dl = next((urljoin(BASE, a["href"]) for a in soup.select("li.download a[href*='updated_at=']")), "")
+    m = re.search(r"updated_at=(\d+)", epub_link or any_dl)
+    site_updated = m.group(1) if m else (
+        f"{status_value.get_text(strip=True)}|{posted}" if status_value else posted)
 
     summary_el = soup.select_one("div.summary blockquote")
     return StoryMeta(
@@ -118,5 +119,11 @@ class AO3(Source):
 
     async def download_epub(self, site_id: str, meta: StoryMeta, dest: Path) -> None:
         async with self._client() as client:
-            r = await self._get(client, meta.extra["epub_url"])
-            dest.write_bytes(r.content)
+            if meta.extra.get("epub_url"):
+                r = await self._get(client, meta.extra["epub_url"])
+                dest.write_bytes(r.content)
+                return
+            # No EPUB offered: build one from the full-work page.
+            r = await self._get(client, f"{BASE}/works/{site_id}?view_adult=true&view_full_work=true")
+            dest.write_bytes(build_epub(r.text, meta.title, meta.author, meta.summary,
+                                        self.canonical_url(site_id)))

@@ -60,7 +60,7 @@ export const api = {
   add: (url: string) => request<Story>('/stories', { method: 'POST', body: JSON.stringify({ url }) }),
   refresh: (id: number) => request<{ queued: boolean }>(`/stories/${id}/refresh`, { method: 'POST' }),
   remove: (id: number) => request<void>(`/stories/${id}`, { method: 'DELETE' }),
-  upload: (body: { epub_base64: string; page_html?: string; story_id?: number }) =>
+  upload: (body: { epub_base64?: string; page_html?: string; story_id?: number }) =>
     request<Story>('/stories/upload', { method: 'POST', body: JSON.stringify(body) }),
   registerDevice: (push_token: string) =>
     request('/devices', { method: 'POST', body: JSON.stringify({ push_token }) }),
