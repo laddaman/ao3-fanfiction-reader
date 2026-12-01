@@ -1,123 +1,186 @@
 import { Reader, ReaderProvider, useReader } from '@epubjs-react-native/core';
 import { useFileSystem } from '@epubjs-react-native/expo-file-system';
 import { NativeStackScreenProps } from '@react-navigation/native-stack';
-import { useEffect, useState } from 'react';
-import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
+import { activateKeepAwakeAsync, deactivateKeepAwake } from 'expo-keep-awake';
+import { useEffect, useRef, useState } from 'react';
+import { ActivityIndicator, Pressable, StatusBar, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
+import ReaderSettings from '../components/ReaderSettings';
+import TocSheet from '../components/TocSheet';
 import { cachedLibrary, getPosition, localEpubUri, markSeen, savePosition } from '../library';
 import { RootStackParamList } from '../navigation';
-import { buildTheme, loadPrefs, Mode, PALETTES, ReaderPrefs, savePrefs } from '../readerTheme';
+import { buildTheme, loadPrefs, PALETTES, ReaderPrefs, savePrefs } from '../readerTheme';
 
 type Props = NativeStackScreenProps<RootStackParamList, 'Reader'>;
 
-const NEXT_MODE: Record<Mode, Mode> = { light: 'sepia', sepia: 'dark', dark: 'light' };
-const MODE_LABEL: Record<Mode, string> = { light: 'Light', sepia: 'Sepia', dark: 'Dark' };
+/** Everything that needs the reader context: toolbar, footer, sheets. */
+function ReaderChrome({
+  title, prefs, setPrefs, chromeVisible, onBack, chapter, percent,
+}: {
+  title: string;
+  prefs: ReaderPrefs;
+  setPrefs: (p: ReaderPrefs) => void;
+  chromeVisible: boolean;
+  onBack: () => void;
+  chapter: { label: string; href: string } | null;
+  percent: number;
+}) {
+  const { changeFontSize, changeTheme, toc, goToLocation, isRendering } = useReader();
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [tocOpen, setTocOpen] = useState(false);
+  const c = PALETTES[prefs.mode];
 
-function Btn({ label, onPress, color }: { label: string; onPress: () => void; color: string }) {
-  return (
-    <Pressable onPress={onPress} hitSlop={8} style={styles.btn}>
-      <Text style={[styles.btnText, { color }]}>{label}</Text>
-    </Pressable>
-  );
-}
-
-function Controls({ prefs, setPrefs }: { prefs: ReaderPrefs; setPrefs: (p: ReaderPrefs) => void }) {
-  const { changeFontSize, changeTheme } = useReader();
-  const p = PALETTES[prefs.mode];
+  // Apply saved text size once the book has rendered.
+  useEffect(() => {
+    if (!isRendering) changeFontSize(`${prefs.size}%`);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isRendering]);
 
   const update = (next: ReaderPrefs) => {
+    const prev = prefs;
     setPrefs(next);
     savePrefs(next);
-    if (next.size !== prefs.size) changeFontSize(`${next.size}%`);
-    if (next.mode !== prefs.mode || next.font !== prefs.font) changeTheme(buildTheme(next));
+    if (next.layout !== prev.layout) return; // the reader re-opens in the new layout
+    if (next.size !== prev.size) changeFontSize(`${next.size}%`);
+    const { size: _a, layout: _b, keepAwake: _c, ...look } = next;
+    const { size: _d, layout: _e, keepAwake: _f, ...prevLook } = prev;
+    if (JSON.stringify(look) !== JSON.stringify(prevLook)) changeTheme(buildTheme(next));
   };
 
   return (
-    <View style={[styles.controls, { borderColor: p.muted + '40' }]}>
-      <Btn label="A−" color={p.text} onPress={() => update({ ...prefs, size: Math.max(80, prefs.size - 10) })} />
-      <Text style={[styles.size, { color: p.muted }]}>{prefs.size}%</Text>
-      <Btn label="A+" color={p.text} onPress={() => update({ ...prefs, size: Math.min(200, prefs.size + 10) })} />
-      <View style={{ flex: 1 }} />
-      <Btn
-        label={prefs.font === 'serif' ? 'Serif' : 'Sans'}
-        color={p.text}
-        onPress={() => update({ ...prefs, font: prefs.font === 'serif' ? 'sans' : 'serif' })}
+    <>
+      {chromeVisible ? (
+        <View style={[styles.toolbar, { backgroundColor: c.bg, borderColor: c.muted + '33' }]}>
+          <Pressable onPress={onBack} hitSlop={10} style={styles.tbBtn}>
+            <Text style={[styles.tbText, { color: c.text, fontSize: 22 }]}>‹</Text>
+          </Pressable>
+          <Text style={[styles.title, { color: c.text }]} numberOfLines={1}>{title}</Text>
+          <Pressable onPress={() => setTocOpen(true)} hitSlop={8} style={styles.tbBtn}>
+            <Text style={[styles.tbText, { color: c.text }]}>☰</Text>
+          </Pressable>
+          <Pressable onPress={() => setSettingsOpen(true)} hitSlop={8} style={styles.tbBtn}>
+            <Text style={[styles.tbText, { color: c.text }]}>Aa</Text>
+          </Pressable>
+        </View>
+      ) : null}
+
+      <View pointerEvents="none" style={[styles.footer, { backgroundColor: c.bg }]}>
+        <Text style={[styles.footerText, { color: c.muted }]} numberOfLines={1}>
+          {chapter?.label?.trim() ? `${chapter.label.trim()} · ` : ''}{percent}%
+        </Text>
+      </View>
+
+      <ReaderSettings visible={settingsOpen} prefs={prefs} onChange={update} onClose={() => setSettingsOpen(false)} />
+      <TocSheet
+        visible={tocOpen}
+        toc={toc}
+        current={chapter?.href ?? null}
+        prefs={prefs}
+        onClose={() => setTocOpen(false)}
+        onPick={(href) => {
+          setTocOpen(false);
+          goToLocation(href);
+        }}
       />
-      <Btn label={MODE_LABEL[prefs.mode]} color={p.text} onPress={() => update({ ...prefs, mode: NEXT_MODE[prefs.mode] })} />
-    </View>
+    </>
   );
 }
 
 export default function ReaderScreen({ route, navigation }: Props) {
   const { storyId } = route.params;
   const [src, setSrc] = useState<string | null>(null);
-  const [start, setStart] = useState<string | undefined>();
+  const [title, setTitle] = useState('');
   const [prefs, setPrefs] = useState<ReaderPrefs | null>(null);
+  const [chromeVisible, setChromeVisible] = useState(true);
+  const [chapter, setChapter] = useState<{ label: string; href: string } | null>(null);
+  const [percent, setPercent] = useState(0);
+  // Latest position, so switching Pages/Scroll (which re-opens the book) keeps your place.
+  const lastCfi = useRef<string | undefined>(undefined);
+  const [startCfi, setStartCfi] = useState<string | undefined>();
 
   useEffect(() => {
+    navigation.setOptions({ headerShown: false });
     (async () => {
       const story = (await cachedLibrary()).find((s) => s.id === storyId);
       if (story) {
-        navigation.setOptions({ title: story.title ?? 'Reader' });
+        setTitle(story.title ?? 'Reader');
         await markSeen(story);
       }
       setPrefs(await loadPrefs());
       // Saved CFIs survive appended chapters; after edits epub.js falls back gracefully.
-      setStart((await getPosition(storyId))?.cfi);
+      const pos = await getPosition(storyId);
+      lastCfi.current = pos?.cfi;
+      setStartCfi(pos?.cfi);
+      setPercent(Math.round((pos?.progress ?? 0) * 100));
       setSrc(localEpubUri(storyId));
     })();
   }, [storyId, navigation]);
 
-  // Match the header to the reading theme.
   useEffect(() => {
-    if (!prefs) return;
-    const p = PALETTES[prefs.mode];
-    navigation.setOptions({ headerStyle: { backgroundColor: p.bg }, headerTintColor: p.text });
-  }, [prefs, navigation]);
+    if (!prefs?.keepAwake) return;
+    activateKeepAwakeAsync('reader');
+    return () => void deactivateKeepAwake('reader');
+  }, [prefs?.keepAwake]);
+
+  // Re-open at the current spot when the layout changes.
+  useEffect(() => {
+    if (prefs) setStartCfi(lastCfi.current);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [prefs?.layout]);
 
   if (!src || !prefs) return <ActivityIndicator style={{ marginTop: 48 }} />;
-  const palette = PALETTES[prefs.mode];
+  const c = PALETTES[prefs.mode];
+  const scroll = prefs.layout === 'scroll';
 
   return (
-    <SafeAreaView style={{ flex: 1, backgroundColor: palette.bg }} edges={['bottom']}>
+    <SafeAreaView style={{ flex: 1, backgroundColor: c.bg }} edges={['top', 'bottom']}>
+      <StatusBar barStyle={prefs.mode === 'dark' ? 'light-content' : 'dark-content'} />
       <ReaderProvider>
-        <Controls prefs={prefs} setPrefs={setPrefs} />
-        <Reader
-          src={src}
-          fileSystem={useFileSystem}
-          initialLocation={start}
-          defaultTheme={buildTheme(prefs)}
-          onLocationChange={(_total, loc, progress) => {
-            if (loc?.start?.cfi) savePosition(storyId, loc.start.cfi, progress / 100);
-          }}
+        <View style={{ flex: 1 }}>
+          <Reader
+            key={prefs.layout}
+            src={src}
+            fileSystem={useFileSystem}
+            initialLocation={startCfi}
+            defaultTheme={buildTheme(prefs)}
+            flow={scroll ? 'scrolled-continuous' : 'paginated'}
+            manager={scroll ? 'continuous' : 'default'}
+            enableSwipe={!scroll}
+            onSingleTap={() => setChromeVisible((v) => !v)}
+            onLocationChange={(_total, loc, progress, section) => {
+              if (loc?.start?.cfi) {
+                lastCfi.current = loc.start.cfi;
+                savePosition(storyId, loc.start.cfi, progress / 100);
+              }
+              setPercent(Math.round(progress));
+              if (section) setChapter({ label: section.label, href: section.href });
+            }}
+          />
+        </View>
+        <ReaderChrome
+          title={title}
+          prefs={prefs}
+          setPrefs={setPrefs}
+          chromeVisible={chromeVisible}
+          onBack={() => navigation.goBack()}
+          chapter={chapter}
+          percent={percent}
         />
-        <FontSizeOnLoad size={prefs.size} />
       </ReaderProvider>
     </SafeAreaView>
   );
 }
 
-/** Applies the saved text size once the book has rendered. */
-function FontSizeOnLoad({ size }: { size: number }) {
-  const { changeFontSize, isRendering } = useReader();
-  useEffect(() => {
-    if (!isRendering) changeFontSize(`${size}%`);
-    // Only when rendering finishes; later changes go through the controls.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isRendering]);
-  return null;
-}
-
 const styles = StyleSheet.create({
-  controls: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderBottomWidth: StyleSheet.hairlineWidth,
+  toolbar: {
+    position: 'absolute', top: 0, left: 0, right: 0,
+    flexDirection: 'row', alignItems: 'center',
+    paddingHorizontal: 6, height: 48, borderBottomWidth: StyleSheet.hairlineWidth,
   },
-  btn: { paddingHorizontal: 10, paddingVertical: 4 },
-  btnText: { fontSize: 16, fontWeight: '600' },
-  size: { fontSize: 13, minWidth: 40, textAlign: 'center' },
+  tbBtn: { paddingHorizontal: 12, paddingVertical: 8 },
+  tbText: { fontSize: 18, fontWeight: '600' },
+  title: { flex: 1, fontSize: 16, fontWeight: '600' },
+  footer: { paddingVertical: 4, alignItems: 'center' },
+  footerText: { fontSize: 12 },
 });
