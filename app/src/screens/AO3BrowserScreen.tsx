@@ -4,8 +4,10 @@
  * so the download comes from your phone rather than the home server.
  */
 import { NativeStackScreenProps } from '@react-navigation/native-stack';
-import { useLayoutEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Alert, Pressable, StyleSheet, Text, View } from 'react-native';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { ActivityIndicator, Alert, BackHandler, Pressable, StyleSheet, Text, View } from 'react-native';
+import { WebViewNavigation } from 'react-native-webview';
 import { WebView, WebViewMessageEvent } from 'react-native-webview';
 
 import { api } from '../api';
@@ -15,6 +17,14 @@ import { RootStackParamList } from '../navigation';
 import { useColors } from '../theme';
 
 type Props = NativeStackScreenProps<RootStackParamList, 'AO3Browser'>;
+
+const HOME = 'https://archiveofourown.org/';
+// Last fandom/tag/search/list page you were browsing; the AO3 button reopens it.
+const LAST_LIST_KEY = 'ao3-last-list';
+const isWorkPage = (u: string) => /archiveofourown\.org\/(?:collections\/[^/]+\/)?works\/\d+/.test(u);
+const isListPage = (u: string) =>
+  /^https:\/\/archiveofourown\.org\//.test(u) && !isWorkPage(u) &&
+  !/\/(users\/login|downloads|bookmarks\/new)/.test(u);
 
 // Helpers injected into the AO3 page.
 const FIND = `
@@ -97,6 +107,62 @@ export default function AO3BrowserScreen({ route, navigation }: Props) {
   const [status, setStatus] = useState<string | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const autoTried = useRef(false);
+  const [startUrl, setStartUrl] = useState<string | null>(null);
+  const canGoBack = useRef(false);
+  const currentUrl = useRef('');
+  // Pages visited since leaving the last list page (work page, its chapters, adult-content
+  // confirmation...). "Back to list" goes back that many steps, keeping the list's scroll.
+  const stepsSinceList = useRef(0);
+  const lastList = useRef<string | null>(null);
+
+  useEffect(() => {
+    (async () => {
+      const saved = await AsyncStorage.getItem(LAST_LIST_KEY);
+      lastList.current = saved;
+      setStartUrl(
+        url
+          ? url.replace(/[?#].*$/, '') + (url.includes('/works/') ? '?view_adult=true' : '')
+          : saved ?? HOME,
+      );
+    })();
+  }, [url]);
+
+  function onNavigation(nav: WebViewNavigation) {
+    canGoBack.current = nav.canGoBack;
+    if (nav.loading || nav.url === currentUrl.current) return;
+    currentUrl.current = nav.url;
+    if (isListPage(nav.url)) {
+      stepsSinceList.current = 0;
+      lastList.current = nav.url;
+      AsyncStorage.setItem(LAST_LIST_KEY, nav.url);
+    } else {
+      stepsSinceList.current += 1;
+    }
+  }
+
+  function backToList() {
+    const steps = stepsSinceList.current;
+    if (steps > 0 && canGoBack.current) {
+      web.current?.injectJavaScript(`history.go(-${steps}); true;`);
+    } else if (lastList.current) {
+      web.current?.injectJavaScript(`location.href = ${JSON.stringify(lastList.current)}; true;`);
+    }
+  }
+
+  function goBack() {
+    if (canGoBack.current) web.current?.goBack();
+    else navigation.goBack();
+  }
+
+  // Android back button/gesture: go back inside AO3 first.
+  useEffect(() => {
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      if (!canGoBack.current) return false;
+      web.current?.goBack();
+      return true;
+    });
+    return () => sub.remove();
+  }, []);
 
   const finish = (message?: string) => {
     if (timer.current) clearTimeout(timer.current);
@@ -123,6 +189,12 @@ export default function AO3BrowserScreen({ route, navigation }: Props) {
   useLayoutEffect(() => {
     navigation.setOptions({
       title: 'AO3',
+      headerLeft: () => (
+        <Pressable onPress={goBack} hitSlop={12} style={{ paddingRight: 12 }}>
+          <Text style={{ color: c.text, fontSize: 26, lineHeight: 28 }}>‹</Text>
+        </Pressable>
+      ),
+      headerBackVisible: false,
       headerRight: () =>
         saving ? (
           <ActivityIndicator />
@@ -167,10 +239,12 @@ export default function AO3BrowserScreen({ route, navigation }: Props) {
         await syncLibrary();
         librarySignal.emit();
         finish('Saved.');
-        Alert.alert('Saved', `${story.title ?? 'Story'} is in your library.`, [
-          { text: 'Keep browsing' },
+        const buttons = [
+          ...(!storyId && lastList.current ? [{ text: 'Back to list', onPress: backToList }] : []),
           { text: 'Read now', onPress: () => navigation.replace('Reader', { storyId: story.id }) },
-        ]);
+          { text: 'Stay here' },
+        ];
+        Alert.alert('Saved', `${story.title ?? 'Story'} is in your library.`, buttons);
       } catch (err: any) {
         finish('Failed.');
         Alert.alert('Could not save', `Got the story from AO3, but your server didn't accept it: ${err.message}`);
@@ -178,9 +252,7 @@ export default function AO3BrowserScreen({ route, navigation }: Props) {
     }
   }
 
-  const start = url
-    ? url.replace(/[?#].*$/, '') + (url.includes('/works/') ? '?view_adult=true' : '')
-    : 'https://archiveofourown.org/';
+  if (!startUrl) return <ActivityIndicator style={{ marginTop: 48 }} />;
 
   return (
     <View style={{ flex: 1, backgroundColor: c.bg }}>
@@ -194,7 +266,8 @@ export default function AO3BrowserScreen({ route, navigation }: Props) {
       ) : null}
       <WebView
         ref={web}
-        source={{ uri: start }}
+        source={{ uri: startUrl }}
+        onNavigationStateChange={onNavigation}
         onMessage={onMessage}
         onLoadEnd={() => {
           if (!saving) setStatus(null);
