@@ -1,4 +1,4 @@
-import { Reader, ReaderProvider, useReader } from '@epubjs-react-native/core';
+import { Reader, ReaderProvider, Theme, useReader } from '@epubjs-react-native/core';
 import { useFileSystem } from '@epubjs-react-native/expo-file-system';
 import { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { activateKeepAwakeAsync, deactivateKeepAwake } from 'expo-keep-awake';
@@ -129,6 +129,15 @@ export default function ReaderScreen({ route, navigation }: Props) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [prefs?.layout]);
 
+  // The reader reloads the whole book whenever `defaultTheme` changes identity, so hand it
+  // a theme only when the book opens (or the layout switch re-opens it). Live changes from
+  // the Aa panel go through changeTheme, which doesn't reload. Building a new object on
+  // every render made scrolling (which re-renders for the % footer) reload the book.
+  const openTheme = useRef<{ layout: string; theme: Theme } | null>(null);
+  if (prefs && openTheme.current?.layout !== prefs.layout) {
+    openTheme.current = { layout: prefs.layout, theme: buildTheme(prefs) };
+  }
+
   if (!src || !prefs) return <ActivityIndicator style={{ marginTop: 48 }} />;
   const c = PALETTES[prefs.mode];
   const scroll = prefs.layout === 'scroll';
@@ -143,7 +152,7 @@ export default function ReaderScreen({ route, navigation }: Props) {
             src={src}
             fileSystem={useFileSystem}
             initialLocation={startCfi}
-            defaultTheme={buildTheme(prefs)}
+            defaultTheme={openTheme.current!.theme}
             flow={scroll ? 'scrolled-continuous' : 'paginated'}
             manager={scroll ? 'continuous' : 'default'}
             enableSwipe={!scroll}
