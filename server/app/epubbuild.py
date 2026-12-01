@@ -36,7 +36,9 @@ def _clean(el) -> str:
         for attr in list(tag.attrs):
             if attr not in ("href", "src", "alt", "title", "class", "id", "colspan", "rowspan"):
                 del tag.attrs[attr]
-    return soup.decode(formatter="html5").replace("<br>", "<br/>").replace("<hr>", "<hr/>")
+    # "minimal" writes real characters (“ ” — …) instead of named entities like &ldquo;,
+    # which XHTML readers reject, and self-closes void tags (<br/>, <img/>).
+    return soup.decode(formatter="minimal")
 
 
 def chapters_from_page(page_html: str) -> list[tuple[str, str]]:

@@ -41,6 +41,8 @@ def test_build_epub_from_page(tmp_path):
         ch2 = z.read("OEBPS/chapter0002.xhtml").decode()
     assert "Chapter 1: Stones" in ch1 and "Nobody remembered" in ch1 and "Chapter Text" not in ch1
     assert "<em>fold</em>" in ch2 and "alert(1)" not in ch2
+    assert "“It keeps what you give it,” he said\u00a0— quietly… café ©" in ch2
+    assert "&ldquo;" not in ch2 and "<br/>" in ch2
     meta, work_id = read_epub(p)
     assert (meta.title, meta.author, work_id) == ("What the River Keeps", "tidewriter", "555")
     # Building twice gives the same text fingerprint (no spurious "edited").
