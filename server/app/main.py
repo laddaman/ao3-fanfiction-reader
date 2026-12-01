@@ -1,4 +1,5 @@
 import asyncio
+import json
 import base64
 import binascii
 import hmac
@@ -52,6 +53,7 @@ def public(story: dict) -> dict:
     )
     out = {k: story[k] for k in keys}
     out["complete"] = bool(out["complete"])
+    out["fandoms"] = json.loads(story.get("fandoms") or "[]")
     out["has_epub"] = updater.epub_path(story["id"]).exists()
     return out
 

@@ -24,6 +24,7 @@ class StoryMeta:
     complete: bool = False
     words: int | None = None
     summary: str = ""
+    fandoms: list[str] = field(default_factory=list)
     # Any string that changes when the site considers the story updated.
     site_updated: str = ""
     extra: dict = field(default_factory=dict)

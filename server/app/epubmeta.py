@@ -47,6 +47,10 @@ def read_epub(path: Path) -> tuple[StoryMeta, str | None]:
     if m:
         chapters, total = int(m.group(1)), m.group(2)
     words = re.search(r"Words:\s*([\d,]+)", plain)
+    fandoms = []
+    fm = re.search(r"Fandoms?:\s*</dt>\s*<dd[^>]*>(.*?)</dd>", text, re.S | re.I)
+    if fm:
+        fandoms = [html.unescape(_TAG.sub("", a)).strip() for a in re.findall(r"<a[^>]*>(.*?)</a>", fm.group(1), re.S)]
     return (
         StoryMeta(
             title=_dc(opf, "title") or path.stem,
@@ -56,6 +60,7 @@ def read_epub(path: Path) -> tuple[StoryMeta, str | None]:
             complete=total != "?" and chapters == int(total),
             words=int(words.group(1).replace(",", "")) if words else None,
             summary=_dc(opf, "description"),
+            fandoms=[f for f in fandoms if f],
         ),
         work.group(1) if work else None,
     )

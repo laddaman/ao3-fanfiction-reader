@@ -6,6 +6,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Directory, File, Paths } from 'expo-file-system';
 
 import { api, Story } from './api';
+import { removeFromAllShelves } from './shelves';
 
 const dir = new Directory(Paths.document, 'epubs');
 const LIST_KEY = 'library-cache';
@@ -106,6 +107,7 @@ export async function savePosition(id: number, cfi: string, progress: number) {
 
 export async function forget(id: number) {
   await AsyncStorage.multiRemove([SEEN_KEY(id), POS_KEY(id)]);
+  await removeFromAllShelves(id);
   if (dir.exists) {
     for (const entry of dir.list()) if (entry.name.startsWith(`${id}-v`)) entry.delete();
   }

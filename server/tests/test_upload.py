@@ -21,7 +21,7 @@ def ao3_like_epub(path, chapters, work_id="123456", title="The Long Way Home"):
                    f'<package><metadata><dc:title>{title}</dc:title><dc:creator>someone</dc:creator>'
                    f'</metadata></package>')
         preface = (f'<html><body><a href="http://archiveofourown.org/works/{work_id}">link</a>'
-                   f'<dl><dt>Words:</dt><dd>4,210</dd><dt>Chapters:</dt><dd>{len(chapters)}/?</dd></dl></body></html>')
+                   f'<dl><dt>Fandom:</dt><dd><a href="/tags/x">Haikyuu!!</a></dd><dt>Words:</dt><dd>4,210</dd><dt>Chapters:</dt><dd>{len(chapters)}/?</dd></dl></body></html>')
         z.writestr("OEBPS/0000_preface.xhtml", preface if work_id else "<html><body>Preface</body></html>")
         for i, text in enumerate(chapters, 1):
             z.writestr(f"OEBPS/{i:04d}_chapter.xhtml", f"<html><body><p>{text}</p></body></html>")
@@ -53,6 +53,7 @@ def test_import_ao3_epub_creates_and_updates_story(client, tmp_path):
     assert (s["site"], s["title"], s["author"], s["chapters"], s["version"]) == (
         "ao3", "The Long Way Home", "someone", 2, 1)
     assert s["has_epub"] and s["words"] == 4210
+    assert s["fandoms"] == ["Haikyuu!!"]
 
     # Importing a newer EPUB of the same work updates the same story.
     e2 = tmp_path / "b.epub"
@@ -70,6 +71,7 @@ def test_upload_with_page_html_uses_page_metadata(client, tmp_path):
     s = client.post("/stories/upload", json={"epub_base64": b64(e), "page_html": html, "story_id": sid},
                     headers=H).json()
     assert (s["id"], s["chapters"], s["words"], s["error"]) == (sid, 7, 45210, None)
+    assert s["fandoms"] == ["Avatar: The Last Airbender", "Original Work"]
     assert db.get_story(sid)["site_updated"] == "1764400000"
 
 

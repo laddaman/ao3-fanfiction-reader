@@ -14,6 +14,7 @@ CREATE TABLE IF NOT EXISTS stories (
     title         TEXT,
     author        TEXT,
     summary       TEXT,
+    fandoms       TEXT DEFAULT '[]',   -- JSON list of fandom names
     chapters      INTEGER DEFAULT 0,
     total_chapters TEXT,                   -- '12' or '?'
     complete      INTEGER DEFAULT 0,
@@ -42,6 +43,10 @@ def init() -> None:
     config.EPUB_DIR.mkdir(parents=True, exist_ok=True)
     with connect() as c:
         c.executescript(SCHEMA)
+        # Columns added after the first release: add them to existing databases.
+        cols = {r[1] for r in c.execute("PRAGMA table_info(stories)")}
+        if "fandoms" not in cols:
+            c.execute("ALTER TABLE stories ADD COLUMN fandoms TEXT DEFAULT '[]'")
 
 
 @contextmanager

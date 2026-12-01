@@ -52,6 +52,7 @@ def parse_work_page(html: str) -> StoryMeta:
     site_updated = m.group(1) if m else (
         f"{status_value.get_text(strip=True)}|{posted}" if status_value else posted)
 
+    fandoms = [a.get_text(strip=True) for a in soup.select("dd.fandom a.tag")]
     summary_el = soup.select_one("div.summary blockquote")
     return StoryMeta(
         title=title_el.get_text(strip=True),
@@ -61,6 +62,7 @@ def parse_work_page(html: str) -> StoryMeta:
         complete=complete or (status_label is not None and "Completed" in status_label.get_text()),
         words=_int((soup.select_one("dd.words") or soup.new_tag("x")).get_text()),
         summary=summary_el.get_text("\n", strip=True) if summary_el else "",
+        fandoms=fandoms,
         site_updated=site_updated,
         extra={"epub_url": epub_link},
     )

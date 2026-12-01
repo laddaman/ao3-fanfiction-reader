@@ -40,3 +40,22 @@ def test_add_and_webhook(client):
     assert r.json() == {"refreshed": ["123456"], "added": []}
     assert client.calls == [(sid, True), (sid, True)]
     assert client.get(f"/stories/{sid}/epub", headers=H).status_code == 404
+
+
+def test_old_database_gets_fandoms_column(tmp_path, monkeypatch):
+    import sqlite3
+    from app import db
+    monkeypatch.setattr(config, "DATA_DIR", tmp_path)
+    monkeypatch.setattr(config, "EPUB_DIR", tmp_path / "epubs")
+    monkeypatch.setattr(config, "DB_PATH", tmp_path / "old.db")
+    old = sqlite3.connect(tmp_path / "old.db")
+    old.execute("CREATE TABLE stories (id INTEGER PRIMARY KEY AUTOINCREMENT, site TEXT, site_id TEXT, url TEXT,"
+                " title TEXT, author TEXT, summary TEXT, chapters INTEGER, total_chapters TEXT, complete INTEGER,"
+                " words INTEGER, site_updated TEXT, content_hash TEXT, version INTEGER, last_change TEXT,"
+                " updated_at REAL, last_checked REAL, next_check REAL, error TEXT, error_count INTEGER,"
+                " created_at REAL, UNIQUE(site, site_id))")
+    old.execute("INSERT INTO stories (site, site_id, url, title, version, error_count) VALUES ('ao3','1','u','Kept',1,0)")
+    old.commit(); old.close()
+    db.init()
+    s = db.get_story(1)
+    assert s["title"] == "Kept" and s["fandoms"] == "[]"

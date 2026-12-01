@@ -7,6 +7,7 @@ export type Story = {
   title: string | null;
   author: string | null;
   summary: string | null;
+  fandoms: string[];
   chapters: number;
   total_chapters: string | null;
   complete: boolean;

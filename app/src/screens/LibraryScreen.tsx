@@ -1,9 +1,9 @@
 import { NativeStackScreenProps } from '@react-navigation/native-stack';
 import * as DocumentPicker from 'expo-document-picker';
 import { readAsStringAsync } from 'expo-file-system/legacy';
-import { useCallback, useEffect, useLayoutEffect, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useState } from 'react';
 import {
-  ActionSheetIOS, AppState, Alert, Button, FlatList, Platform, Pressable, RefreshControl,
+  AppState, Alert, Button, FlatList, Modal, Pressable, RefreshControl, ScrollView, SectionList,
   StyleSheet, Text, TextInput, View,
 } from 'react-native';
 
@@ -11,9 +11,45 @@ import { api, loadSettings } from '../api';
 import { librarySignal } from '../events';
 import { cachedLibrary, forget, LocalStory, syncLibrary } from '../library';
 import { RootStackParamList } from '../navigation';
+import ShelfSheet from '../components/ShelfSheet';
+import { deleteShelf, loadShelves, ShelfData } from '../shelves';
 import { useColors } from '../theme';
 
 type Props = NativeStackScreenProps<RootStackParamList, 'Library'>;
+
+type View3 = 'shelves' | 'fandoms' | 'status';
+type Filter =
+  | { kind: 'all' }
+  | { kind: 'updates' }
+  | { kind: 'shelf'; id: string }
+  | { kind: 'fandom'; name: string }
+  | { kind: 'status'; id: StatusId };
+type StatusId = 'updates' | 'progress' | 'complete' | 'unread' | 'finished';
+
+const STATUSES: { id: StatusId; label: string; test: (s: LocalStory) => boolean }[] = [
+  { id: 'updates', label: '● Has updates', test: (s) => s.unread },
+  { id: 'progress', label: 'In progress', test: (s) => !s.complete },
+  { id: 'complete', label: 'Complete', test: (s) => s.complete },
+  { id: 'unread', label: 'Not started', test: (s) => s.localVersion !== null && s.progress === 0 },
+  { id: 'finished', label: 'Finished reading', test: (s) => s.progress >= 0.98 },
+];
+
+/** Group name for the Fandoms view: one fandom, "Crossovers", or "Other". */
+function fandomGroup(s: LocalStory): string {
+  if (s.fandoms.length > 1) return 'Crossovers';
+  return s.fandoms[0] ?? (s.site === 'file' ? 'Imported files' : 'Other');
+}
+
+const TILE_COLORS = ['#6B4E9B', '#2E7D6B', '#B5651D', '#3B5BA5', '#8E3B46', '#5A7D2E', '#9B4E7D', '#2E6B7D'];
+function tileColor(title: string) {
+  let h = 0;
+  for (const ch of title) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+  return TILE_COLORS[h % TILE_COLORS.length];
+}
+function initials(title: string) {
+  const words = title.replace(/[^\p{L}\p{N} ]/gu, '').split(/\s+/).filter(Boolean);
+  return (words.slice(0, 4).map((w) => w[0]).join('') || '?').toUpperCase();
+}
 
 const CHANGE_LABEL = { new_chapter: 'New chapter', edited: 'Edited', added: 'Added' } as const;
 
@@ -38,6 +74,17 @@ export default function LibraryScreen({ navigation }: Props) {
   const [refreshing, setRefreshing] = useState(false);
   const [newUrl, setNewUrl] = useState('');
   const c = useColors();
+  const [view, setView] = useState<View3>('shelves');
+  const [filter, setFilter] = useState<Filter>({ kind: 'all' });
+  const [shelfData, setShelfData] = useState<ShelfData>({ shelves: [], members: {} });
+  const [shelfStory, setShelfStory] = useState<LocalStory | null>(null);
+  const [menuStory, setMenuStory] = useState<LocalStory | null>(null);
+
+  useEffect(() => {
+    loadShelves().then(setShelfData);
+    const focus = navigation.addListener('focus', () => loadShelves().then(setShelfData));
+    return focus;
+  }, [navigation]);
 
   useLayoutEffect(() => {
     navigation.setOptions({
@@ -154,36 +201,226 @@ export default function LibraryScreen({ navigation }: Props) {
     ]);
   }
 
-  function actions(s: LocalStory) {
-    const run = async (i: number) => {
-      if (i === 2) {
-        if (s.site === 'ao3') openInApp(s);
-        return;
-      }
-      if (i === 0) {
-        await api.refresh(s.id);
-        Alert.alert('Checking for updates', 'The library will refresh when the download finishes.');
-        setTimeout(sync, 10000);
-      } else if (i === 1) {
-        confirmRemove(s);
-      }
-    };
-    const options = ['Check for updates now', 'Remove from library', 'Download in app (AO3)', 'Cancel'];
-    if (Platform.OS === 'ios') {
-      ActionSheetIOS.showActionSheetWithOptions(
-        { options: s.site === 'ao3' ? options : [options[0], options[1], options[3]],
-          destructiveButtonIndex: 1, cancelButtonIndex: s.site === 'ao3' ? 3 : 2, title: s.title ?? undefined },
-        run,
-      );
-    } else {
-      Alert.alert(s.title ?? 'Story', undefined, [
-        { text: options[0], onPress: () => run(0) },
-        ...(s.site === 'ao3' ? [{ text: options[2], onPress: () => run(2) }] : []),
-        { text: options[1], style: 'destructive' as const, onPress: () => run(1) },
-        { text: 'Cancel', style: 'cancel' },
-      ]);
+  function shelfMenu(id: string, name: string) {
+    Alert.alert(name, 'Delete this shelf? The stories stay in your library.', [
+      { text: 'Cancel', style: 'cancel' },
+      {
+        text: 'Delete shelf',
+        style: 'destructive',
+        onPress: async () => {
+          setShelfData(await deleteShelf(id));
+          setFilter({ kind: 'all' });
+        },
+      },
+    ]);
+  }
+
+  async function checkNow(s: LocalStory) {
+    try {
+      await api.refresh(s.id);
+      Alert.alert('Checking for updates', 'The library will refresh when the download finishes.');
+      setTimeout(sync, 10000);
+    } catch (e: any) {
+      Alert.alert('Could not check', e.message);
     }
   }
+
+  const inShelf = (id: string, s: LocalStory) => (shelfData.members[id] ?? []).includes(s.id);
+  const filtered = useMemo(() => {
+    switch (filter.kind) {
+      case 'all': return stories;
+      case 'updates': return stories.filter((s) => s.unread);
+      case 'shelf': return stories.filter((s) => inShelf(filter.id, s));
+      case 'fandom': return stories.filter((s) => fandomGroup(s) === filter.name);
+      case 'status': return stories.filter(STATUSES.find((x) => x.id === filter.id)!.test);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [stories, filter, shelfData]);
+
+  // "All" on the Shelves view: one section per shelf, then everything not on a shelf.
+  const sections = useMemo(() => {
+    const out = shelfData.shelves
+      .map((sh) => ({ key: sh.id, title: sh.name, data: stories.filter((s) => inShelf(sh.id, s)) }))
+      .filter((sec) => sec.data.length > 0);
+    const shelved = new Set(out.flatMap((sec) => sec.data.map((s) => s.id)));
+    const rest = stories.filter((s) => !shelved.has(s.id));
+    if (rest.length) out.push({ key: '_rest', title: out.length ? 'Not on a shelf' : 'All stories', data: rest });
+    return out;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [stories, shelfData]);
+
+  const fandomCards = useMemo(() => {
+    const m = new Map<string, LocalStory[]>();
+    for (const s of stories) m.set(fandomGroup(s), [...(m.get(fandomGroup(s)) ?? []), s]);
+    const special = ['Crossovers', 'Other', 'Imported files'];
+    return [...m.entries()].sort(([a, x], [b, y]) =>
+      Number(special.includes(a)) - Number(special.includes(b)) || y.length - x.length || a.localeCompare(b));
+  }, [stories]);
+
+  const chip = (label: string, on: boolean, onPress: () => void, count?: number, onLongPress?: () => void) => (
+    <Pressable
+      key={label}
+      onPress={onPress}
+      onLongPress={onLongPress}
+      style={[styles.chip, { borderColor: on ? c.text : c.border }, on && { backgroundColor: c.text }]}
+    >
+      <Text style={[styles.chipText, { color: on ? c.bg : c.text }]}>
+        {label}
+        {count !== undefined ? <Text style={{ fontWeight: '400', opacity: 0.65 }}>  {count}</Text> : null}
+      </Text>
+    </Pressable>
+  );
+
+  const renderStory = ({ item: s }: { item: LocalStory }) => (
+    <Pressable
+      style={[styles.row, { borderColor: c.border }]}
+      onPress={() => s.localVersion !== null && navigation.navigate('Reader', { storyId: s.id })}
+      onLongPress={() => setMenuStory(s)}
+    >
+      <View style={[styles.tile, { backgroundColor: tileColor(s.title ?? '') }]}>
+        <Text style={styles.tileText} numberOfLines={1}>{initials(s.title ?? '')}</Text>
+      </View>
+      <View style={{ flex: 1 }}>
+        <Text style={[styles.title, { color: c.text }]} numberOfLines={2}>
+          {s.unread ? <Text style={{ color: c.accent }}>● </Text> : null}
+          {s.title}
+        </Text>
+        <Text style={[styles.meta, { color: c.muted }]} numberOfLines={1}>
+          {[s.author, s.fandoms.length > 1 ? 'Crossover' : s.fandoms[0], s.site === 'file' ? 'File' : null,
+            `${s.chapters}/${s.total_chapters ?? '?'} ch`, s.complete ? 'Complete' : null].filter(Boolean).join(' · ')}
+        </Text>
+        <Text style={[styles.meta, { color: s.error ? c.warn : c.muted }]} numberOfLines={3}>
+          {s.error
+            ? `⚠ ${s.error}${retryText(s.next_check)}`
+            : s.localVersion === null
+              ? 'Downloading…'
+              : `${s.last_change ? CHANGE_LABEL[s.last_change] : 'Updated'} ${ago(s.updated_at)}`}
+        </Text>
+        {s.localVersion !== null && !s.error ? (
+          <View style={[styles.bar, { backgroundColor: c.border }]}>
+            <View style={[styles.barFill, { width: `${Math.round(s.progress * 100)}%`, backgroundColor: c.accent }]} />
+          </View>
+        ) : null}
+      </View>
+      {s.error ? (
+        <View style={styles.rowBtns}>
+          {s.site === 'ao3' ? (
+            <Pressable onPress={() => openInApp(s)} hitSlop={10}>
+              <Text style={{ color: c.accent, fontWeight: '600' }}>Download</Text>
+            </Pressable>
+          ) : null}
+          <Pressable onPress={() => confirmRemove(s)} hitSlop={10}>
+            <Text style={{ color: c.warn, fontWeight: '600' }}>Remove</Text>
+          </Pressable>
+        </View>
+      ) : null}
+    </Pressable>
+  );
+
+  const refresh = <RefreshControl refreshing={refreshing} onRefresh={sync} tintColor={c.muted} />;
+  const empty = (
+    <Text style={[styles.empty, { color: c.muted }]}>
+      {stories.length ? 'Nothing here yet.' : 'No stories yet. Paste a link above, or tap AO3 to browse.'}
+    </Text>
+  );
+  const backTo = (label: string) => (
+    <Pressable onPress={() => setFilter({ kind: 'all' })} style={styles.back} hitSlop={8}>
+      <Text style={{ color: c.accent, fontWeight: '600' }}>‹ {label}</Text>
+    </Pressable>
+  );
+
+  let content: React.ReactNode;
+  if (view === 'shelves') {
+    const chips = (
+      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chips}>
+        {chip('All', filter.kind === 'all', () => setFilter({ kind: 'all' }), stories.length)}
+        {chip('● Updates', filter.kind === 'updates', () => setFilter({ kind: 'updates' }),
+          stories.filter((s) => s.unread).length)}
+        {shelfData.shelves.map((sh) =>
+          chip(sh.name, filter.kind === 'shelf' && filter.id === sh.id, () => setFilter({ kind: 'shelf', id: sh.id }),
+            (shelfData.members[sh.id] ?? []).filter((id) => stories.some((s) => s.id === id)).length,
+            () => shelfMenu(sh.id, sh.name)))}
+      </ScrollView>
+    );
+    content = (
+      <>
+        <View>{chips}</View>
+        {filter.kind === 'all' ? (
+          <SectionList
+            sections={sections}
+            keyExtractor={(s, i) => `${s.id}-${i}`}
+            renderItem={renderStory}
+            renderSectionHeader={({ section }) =>
+              sections.length > 1 || section.key !== '_rest' ? (
+                <Text style={[styles.sectionHead, { color: c.muted, backgroundColor: c.bg }]}>
+                  {section.title.toUpperCase()}
+                </Text>
+              ) : null}
+            stickySectionHeadersEnabled
+            refreshControl={refresh}
+            ListEmptyComponent={empty}
+          />
+        ) : (
+          <FlatList data={filtered} keyExtractor={(s) => String(s.id)} renderItem={renderStory}
+            refreshControl={refresh} ListEmptyComponent={empty} />
+        )}
+      </>
+    );
+  } else if (view === 'fandoms') {
+    content = filter.kind === 'fandom' ? (
+      <FlatList data={filtered} keyExtractor={(s) => String(s.id)} renderItem={renderStory}
+        ListHeaderComponent={<View>{backTo('All fandoms')}<Text style={[styles.groupTitle, { color: c.text }]}>{filter.name}</Text></View>}
+        refreshControl={refresh} ListEmptyComponent={empty} />
+    ) : (
+      <FlatList
+        data={fandomCards}
+        keyExtractor={([name]) => name}
+        numColumns={2}
+        columnWrapperStyle={{ gap: 10 }}
+        contentContainerStyle={{ padding: 12, gap: 10 }}
+        refreshControl={refresh}
+        ListEmptyComponent={empty}
+        renderItem={({ item: [name, list] }) => {
+          const updates = list.filter((s) => s.unread).length;
+          return (
+            <Pressable style={[styles.card, { borderColor: c.border, backgroundColor: c.card }]}
+              onPress={() => setFilter({ kind: 'fandom', name })}>
+              <View style={styles.cardTiles}>
+                {list.slice(0, 3).map((s) => (
+                  <View key={s.id} style={[styles.miniTile, { backgroundColor: tileColor(s.title ?? '') }]} />
+                ))}
+              </View>
+              <Text style={[styles.cardTitle, { color: c.text }]} numberOfLines={2}>{name}</Text>
+              <Text style={{ color: c.muted, fontSize: 12 }}>
+                {list.length} {list.length === 1 ? 'story' : 'stories'}{updates ? ` · ${updates} update${updates > 1 ? 's' : ''}` : ''}
+              </Text>
+            </Pressable>
+          );
+        }}
+      />
+    );
+  } else {
+    content = filter.kind === 'status' ? (
+      <FlatList data={filtered} keyExtractor={(s) => String(s.id)} renderItem={renderStory}
+        ListHeaderComponent={<View>{backTo('All statuses')}<Text style={[styles.groupTitle, { color: c.text }]}>
+          {STATUSES.find((x) => x.id === filter.id)!.label}</Text></View>}
+        refreshControl={refresh} ListEmptyComponent={empty} />
+    ) : (
+      <ScrollView contentContainerStyle={[styles.chips, { flexWrap: 'wrap', paddingTop: 12 }]} refreshControl={refresh}>
+        {STATUSES.map((st) => chip(st.label, false, () => setFilter({ kind: 'status', id: st.id }),
+          stories.filter(st.test).length))}
+      </ScrollView>
+    );
+  }
+
+  const menuItems = menuStory
+    ? [
+        { label: 'Shelves…', onPress: () => setShelfStory(menuStory) },
+        ...(menuStory.site !== 'file' ? [{ label: 'Check for updates now', onPress: () => checkNow(menuStory) }] : []),
+        ...(menuStory.site === 'ao3' ? [{ label: 'Download in app (AO3)', onPress: () => openInApp(menuStory) }] : []),
+        { label: 'Remove from library', danger: true, onPress: () => confirmRemove(menuStory) },
+      ]
+    : [];
 
   return (
     <View style={{ flex: 1, backgroundColor: c.bg }}>
@@ -201,60 +438,67 @@ export default function LibraryScreen({ navigation }: Props) {
         />
         <Button title="Add" onPress={add} />
       </View>
-      <FlatList
-        data={stories}
-        keyExtractor={(s) => String(s.id)}
-        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={sync} tintColor={c.muted} />}
-        ListEmptyComponent={<Text style={[styles.empty, { color: c.muted }]}>No stories yet. Paste a link above.</Text>}
-        renderItem={({ item: s }) => (
-          <Pressable
-            style={[styles.row, { borderColor: c.border }]}
-            onPress={() => s.localVersion !== null && navigation.navigate('Reader', { storyId: s.id })}
-            onLongPress={() => actions(s)}
-          >
-            <View style={{ flex: 1 }}>
-              <Text style={[styles.title, { color: c.text }]} numberOfLines={2}>
-                {s.unread ? '● ' : ''}
-                {s.title}
-              </Text>
-              <Text style={[styles.meta, { color: c.muted }]}>
-                {s.author} · {s.site.toUpperCase()} · {s.chapters}/{s.total_chapters ?? '?'} ch
-                {s.complete ? ' · Complete' : ''}
-              </Text>
-              <Text style={[styles.meta, { color: s.error ? c.warn : c.muted }]}>
-                {s.error
-                  ? `⚠ ${s.error}${retryText(s.next_check)}`
-                  : s.localVersion === null
-                    ? 'Downloading…'
-                    : `${s.last_change ? CHANGE_LABEL[s.last_change] : 'Updated'} ${ago(s.updated_at)}` +
-                      (s.progress ? ` · ${Math.round(s.progress * 100)}% read` : '')}
-              </Text>
-            </View>
-            {s.error ? (
-              <View style={styles.rowBtns}>
-                {s.site === 'ao3' ? (
-                  <Pressable onPress={() => openInApp(s)} hitSlop={10}>
-                    <Text style={{ color: c.accent, fontWeight: '600' }}>Download</Text>
-                  </Pressable>
-                ) : null}
-                <Pressable onPress={() => confirmRemove(s)} hitSlop={10}>
-                  <Text style={{ color: c.warn, fontWeight: '600' }}>Remove</Text>
-                </Pressable>
-              </View>
-            ) : null}
+      <View style={[styles.segment, { borderColor: c.border }]}>
+        {(['shelves', 'fandoms', 'status'] as View3[]).map((v) => (
+          <Pressable key={v} style={[styles.segBtn, view === v && { backgroundColor: c.text }]}
+            onPress={() => { setView(v); setFilter({ kind: 'all' }); }}>
+            <Text style={[styles.segText, { color: view === v ? c.bg : c.text }]}>
+              {v === 'shelves' ? 'Shelves' : v === 'fandoms' ? 'Fandoms' : 'Status'}
+            </Text>
           </Pressable>
-        )}
-      />
+        ))}
+      </View>
+      {content}
+
+      <ShelfSheet story={shelfStory} data={shelfData} onChange={setShelfData} onClose={() => setShelfStory(null)} />
+
+      <Modal visible={!!menuStory} transparent animationType="fade" onRequestClose={() => setMenuStory(null)}>
+        <Pressable style={styles.backdrop} onPress={() => setMenuStory(null)} />
+        <View style={[styles.menu, { backgroundColor: c.card }]}>
+          <Text style={[styles.menuTitle, { color: c.text }]} numberOfLines={2}>{menuStory?.title}</Text>
+          {menuItems.map((it) => (
+            <Pressable key={it.label} style={[styles.menuItem, { borderColor: c.border }]}
+              onPress={() => { setMenuStory(null); it.onPress(); }}>
+              <Text style={{ fontSize: 16, color: 'danger' in it && it.danger ? c.warn : c.text }}>{it.label}</Text>
+            </Pressable>
+          ))}
+          <Pressable style={[styles.menuItem, { borderColor: c.border }]} onPress={() => setMenuStory(null)}>
+            <Text style={{ fontSize: 16, color: c.muted }}>Cancel</Text>
+          </Pressable>
+        </View>
+      </Modal>
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  addRow: { flexDirection: 'row', padding: 12, gap: 8, alignItems: 'center' },
-  input: { flex: 1, borderWidth: 1, borderColor: '#ccc', borderRadius: 8, padding: 10 },
-  rowBtns: { paddingLeft: 12, gap: 14, alignItems: 'flex-end' },
-  row: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 16, paddingVertical: 12, borderBottomWidth: StyleSheet.hairlineWidth, borderColor: '#ddd' },
-  title: { fontSize: 17, fontWeight: '600' },
-  meta: { color: '#666', marginTop: 2 },
-  empty: { textAlign: 'center', marginTop: 48, color: '#888' },
+  addRow: { flexDirection: 'row', padding: 12, paddingBottom: 8, gap: 8, alignItems: 'center' },
+  input: { flex: 1, borderWidth: 1, borderRadius: 8, padding: 10 },
+  segment: { flexDirection: 'row', marginHorizontal: 12, marginBottom: 6, borderWidth: 1, borderRadius: 10, overflow: 'hidden' },
+  segBtn: { flex: 1, paddingVertical: 7, alignItems: 'center' },
+  segText: { fontSize: 14, fontWeight: '600' },
+  chips: { flexDirection: 'row', gap: 8, paddingHorizontal: 12, paddingVertical: 6 },
+  chip: { borderWidth: 1, borderRadius: 16, paddingHorizontal: 12, paddingVertical: 6 },
+  chipText: { fontSize: 13, fontWeight: '600' },
+  sectionHead: { fontSize: 12, fontWeight: '700', letterSpacing: 0.6, paddingHorizontal: 16, paddingTop: 12, paddingBottom: 4 },
+  row: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 16, paddingVertical: 10,
+    borderBottomWidth: StyleSheet.hairlineWidth },
+  tile: { width: 40, height: 54, borderRadius: 4, justifyContent: 'flex-end', padding: 4 },
+  tileText: { color: '#fff', fontSize: 11, fontWeight: '800' },
+  title: { fontSize: 16, fontWeight: '600' },
+  meta: { marginTop: 2, fontSize: 13 },
+  bar: { height: 3, borderRadius: 2, marginTop: 6, width: 130, overflow: 'hidden' },
+  barFill: { height: 3 },
+  rowBtns: { paddingLeft: 8, gap: 14, alignItems: 'flex-end' },
+  empty: { textAlign: 'center', marginTop: 48, paddingHorizontal: 24 },
+  back: { paddingHorizontal: 16, paddingTop: 8 },
+  groupTitle: { fontSize: 20, fontWeight: '700', paddingHorizontal: 16, paddingVertical: 8 },
+  card: { flex: 1, borderWidth: 1, borderRadius: 12, padding: 12, maxWidth: '50%' },
+  cardTiles: { flexDirection: 'row', gap: 4, marginBottom: 10 },
+  miniTile: { width: 24, height: 34, borderRadius: 3 },
+  cardTitle: { fontSize: 14, fontWeight: '700', marginBottom: 2 },
+  backdrop: { flex: 1, backgroundColor: '#0006' },
+  menu: { borderTopLeftRadius: 16, borderTopRightRadius: 16, paddingBottom: 24 },
+  menuTitle: { fontSize: 16, fontWeight: '700', padding: 18, paddingBottom: 10 },
+  menuItem: { paddingHorizontal: 18, paddingVertical: 15, borderTopWidth: StyleSheet.hairlineWidth },
 });

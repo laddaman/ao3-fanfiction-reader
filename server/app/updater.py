@@ -1,5 +1,6 @@
 """Checks stories for changes, re-downloads EPUBs, and bumps versions."""
 import asyncio
+import json
 import logging
 import os
 import random
@@ -13,6 +14,11 @@ from .sources.registry import SOURCES
 
 log = logging.getLogger(__name__)
 _locks: dict[int, asyncio.Lock] = {}
+
+
+def _fandoms(meta, story: dict) -> dict:
+    """Keep known fandoms if this source didn't report any."""
+    return {"fandoms": json.dumps(meta.fandoms)} if meta.fandoms else {}
 
 
 def epub_path(story_id: int) -> Path:
@@ -42,6 +48,7 @@ async def check_story(story_id: int, force: bool = False) -> dict:
             meta = await src.fetch_meta(story["site_id"])
             fields = dict(
                 title=meta.title, author=meta.author, summary=meta.summary,
+                **_fandoms(meta, story),
                 total_chapters=meta.total_chapters, complete=int(meta.complete),
                 words=meta.words, last_checked=now, error=None, error_count=0,
                 next_check=now + _poll_seconds(story["site"]),
@@ -136,6 +143,7 @@ async def ingest_epub(story_id: int, data: bytes, meta) -> dict:
             tmp.unlink(missing_ok=True)
         fields = dict(
             title=meta.title, author=meta.author, summary=meta.summary or story["summary"],
+            **_fandoms(meta, story),
             chapters=meta.chapters or story["chapters"],
             total_chapters=meta.total_chapters, complete=int(meta.complete),
             words=meta.words or story["words"], last_checked=now, error=None, error_count=0,

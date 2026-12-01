@@ -15,6 +15,7 @@ def test_parse_work_page():
     assert not meta.complete
     assert meta.words == 45210
     assert meta.site_updated == "1764400000"
+    assert meta.fandoms == ["Avatar: The Last Airbender", "Original Work"]
     assert meta.extra["epub_url"].startswith("https://archiveofourown.org/downloads/123456/")
     assert meta.extra["epub_url"].split("?")[0].endswith(".epub")
 
