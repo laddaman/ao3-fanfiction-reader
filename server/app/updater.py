@@ -72,7 +72,11 @@ async def check_story(story_id: int, force: bool = False) -> dict:
             count = story["error_count"] + 1
             backoff = min(2 ** count * 600, 24 * 3600)  # 20m, 40m, ... capped at a day
             msg = str(e) if isinstance(e, SourceError) else f"Unexpected error: {e}"
-            log.warning("story %s check failed: %s", story_id, msg)
+            if isinstance(e, SourceError):
+                log.warning("story %s check failed: %s", story_id, msg)
+            else:
+                # Full traceback, so unexpected failures can be diagnosed from the logs.
+                log.exception("story %s check failed unexpectedly", story_id)
             db.update_story(
                 story_id, last_checked=now, error=msg, error_count=count,
                 next_check=now + backoff,
