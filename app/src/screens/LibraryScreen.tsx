@@ -94,6 +94,25 @@ export default function LibraryScreen({ navigation }: Props) {
     }
   }
 
+  function confirmRemove(s: LocalStory) {
+    Alert.alert('Remove story?', `${s.title ?? 'This story'} will be removed and no longer checked for updates.`, [
+      { text: 'Cancel', style: 'cancel' },
+      {
+        text: 'Remove',
+        style: 'destructive',
+        onPress: async () => {
+          try {
+            await api.remove(s.id);
+            await forget(s.id);
+            setStories((list) => list.filter((x) => x.id !== s.id));
+          } catch (e: any) {
+            Alert.alert('Could not remove', e.message);
+          }
+        },
+      },
+    ]);
+  }
+
   function actions(s: LocalStory) {
     const run = async (i: number) => {
       if (i === 0) {
@@ -101,9 +120,7 @@ export default function LibraryScreen({ navigation }: Props) {
         Alert.alert('Checking for updates', 'The library will refresh when the download finishes.');
         setTimeout(sync, 10000);
       } else if (i === 1) {
-        await api.remove(s.id);
-        await forget(s.id);
-        sync();
+        confirmRemove(s);
       }
     };
     const options = ['Check for updates now', 'Remove from library', 'Cancel'];
@@ -166,6 +183,11 @@ export default function LibraryScreen({ navigation }: Props) {
                       (s.progress ? ` · ${Math.round(s.progress * 100)}% read` : '')}
               </Text>
             </View>
+            {s.error ? (
+              <Pressable onPress={() => confirmRemove(s)} hitSlop={10} style={styles.removeBtn}>
+                <Text style={{ color: c.warn, fontWeight: '600' }}>Remove</Text>
+              </Pressable>
+            ) : null}
           </Pressable>
         )}
       />
@@ -176,7 +198,8 @@ export default function LibraryScreen({ navigation }: Props) {
 const styles = StyleSheet.create({
   addRow: { flexDirection: 'row', padding: 12, gap: 8, alignItems: 'center' },
   input: { flex: 1, borderWidth: 1, borderColor: '#ccc', borderRadius: 8, padding: 10 },
-  row: { paddingHorizontal: 16, paddingVertical: 12, borderBottomWidth: StyleSheet.hairlineWidth, borderColor: '#ddd' },
+  removeBtn: { paddingLeft: 12, justifyContent: 'center' },
+  row: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 16, paddingVertical: 12, borderBottomWidth: StyleSheet.hairlineWidth, borderColor: '#ddd' },
   title: { fontSize: 17, fontWeight: '600' },
   meta: { color: '#666', marginTop: 2 },
   empty: { textAlign: 'center', marginTop: 48, color: '#888' },

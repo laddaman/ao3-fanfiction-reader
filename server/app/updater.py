@@ -53,6 +53,10 @@ async def check_story(story_id: int, force: bool = False) -> dict:
                         content_hash=change["hash"], version=story["version"] + 1,
                         last_change=change["kind"], updated_at=now,
                     )
+            if db.get_story(story_id) is None:
+                # Removed while we were downloading: discard instead of resurrecting it.
+                epub_path(story_id).unlink(missing_ok=True)
+                raise KeyError(story_id)
             db.update_story(story_id, **fields)
             updated = db.get_story(story_id)
             if fields.get("last_change") in ("new_chapter", "edited"):
@@ -67,6 +71,8 @@ async def check_story(story_id: int, force: bool = False) -> dict:
                 story_id, last_checked=now, next_check=now + wait, error_count=count,
                 error=f"{story['site'].upper()} is rate-limiting requests.",
             )
+            raise
+        except KeyError:
             raise
         except (SourceError, Exception) as e:  # noqa: BLE001
             count = story["error_count"] + 1

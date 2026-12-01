@@ -97,3 +97,18 @@ def test_rate_limit_is_visible(fake, monkeypatch):
     assert "rate-limiting" in s["error"]
     # Never sooner than AO3 asked (600s); grows with repeated refusals.
     assert waits[0] >= 600 and waits[2] > waits[1] > 600
+
+
+def test_removed_during_check_is_not_resurrected(fake, monkeypatch):
+    sid = db.insert_story("ao3", "1", "u")
+    real = fake.download_epub
+
+    async def download_then_delete(site_id, meta, dest):
+        await real(site_id, meta, dest)
+        db.delete_story(sid)
+
+    monkeypatch.setattr(fake, "download_epub", download_then_delete)
+    with pytest.raises(KeyError):
+        run(updater.check_story(sid))
+    assert db.get_story(sid) is None
+    assert not updater.epub_path(sid).exists()
