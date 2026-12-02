@@ -49,7 +49,9 @@ const FONTS: Record<Exclude<FontChoice, 'original'>, string> = {
   sans: 'Roboto, "Helvetica Neue", Arial, sans-serif',
 };
 
-const MARGIN_PX: Record<Margin, number> = { narrow: 6, normal: 18, wide: 36 };
+// Side margins are applied around the reader view, not as page padding: epub.js uses the
+// page's own padding to lay out its columns, and overriding it cut pages off.
+export const MARGIN_PX: Record<Margin, number> = { narrow: 6, normal: 18, wide: 36 };
 
 export function buildTheme(p: ReaderPrefs): Theme {
   const c = PALETTES[p.mode];
@@ -66,7 +68,8 @@ export function buildTheme(p: ReaderPrefs): Theme {
       color: `${c.text} !important`,
       ...font,
       'line-height': lh,
-      padding: `0 ${MARGIN_PX[p.margin]}px !important`,
+      // Text size is part of the opening theme, so the book doesn't re-flow (and jump) after opening.
+      'font-size': `${p.size}%`,
       'letter-spacing': '0.01em',
       'word-spacing': '0.04em',
       '-webkit-font-smoothing': 'antialiased',
