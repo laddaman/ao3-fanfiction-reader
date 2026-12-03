@@ -40,14 +40,23 @@ export async function saveSettings(s: ServerSettings): Promise<void> {
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   const s = await loadSettings();
   if (!s) throw new Error('Set your server address in Settings first.');
-  const res = await fetch(`${s.url}${path}`, {
-    ...init,
-    headers: {
-      Authorization: `Bearer ${s.token}`,
-      'Content-Type': 'application/json',
-      ...(init.headers ?? {}),
-    },
-  });
+  let res: Response;
+  try {
+    res = await fetch(`${s.url}${path}`, {
+      ...init,
+      headers: {
+        Authorization: `Bearer ${s.token}`,
+        'Content-Type': 'application/json',
+        ...(init.headers ?? {}),
+      },
+    });
+  } catch {
+    // No answer at all: the request never reached the server.
+    throw new Error(
+      `couldn't reach ${s.url}. Check that your PC is on and awake, Docker Desktop is running, ` +
+        'and Tailscale is connected on both the PC and this phone.',
+    );
+  }
   if (!res.ok) {
     let detail = `${res.status}`;
     try {
