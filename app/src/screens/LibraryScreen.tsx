@@ -244,20 +244,15 @@ export default function LibraryScreen({ navigation }: Props) {
     }
   }
 
-  async function checkAll() {
-    try {
-      const r = await api.checkAll();
-      Alert.alert(
-        r.already_running ? 'Already checking' : 'Checking all stories',
-        r.already_running
-          ? 'A check of all stories is already running.'
-          : `Checking ${r.queued} ${r.queued === 1 ? 'story' : 'stories'} one at a time, a few seconds apart. ` +
-            'Each check is a single page load; only stories that changed are downloaded.',
-      );
-      setTimeout(sync, Math.min(60000, 8000 * Math.max(1, r.queued)));
-    } catch (e: any) {
-      Alert.alert('Could not check', e.message);
+  function updateAllOnAO3() {
+    const list = filtered.filter((s) => s.site === 'ao3');
+    if (!list.length) {
+      Alert.alert('Nothing to update', 'There are no AO3 stories in this view.');
+      return;
     }
+    navigation.navigate('AO3Browser', {
+      queue: list.map((s) => ({ id: s.id, url: s.url, title: s.title ?? 'Untitled', version: s.version })),
+    });
   }
 
   const inShelf = (id: string, s: LocalStory) => (shelfData.members[id] ?? []).includes(s.id);
@@ -459,13 +454,15 @@ export default function LibraryScreen({ navigation }: Props) {
   const menuItems = menuStory
     ? [
         { label: 'Shelves…', onPress: () => setShelfStory(menuStory) },
-        ...(menuStory.site !== 'file'
+        ...(menuStory.site === 'ao3'
+          ? [{ label: 'Take me to AO3 to update this story', onPress: () => openInApp(menuStory) }]
+          : []),
+        ...(menuStory.site === 'ffn'
           ? [
               { label: 'Check for updates now', onPress: () => checkNow(menuStory) },
               { label: 'Re-download anyway', onPress: () => checkNow(menuStory, true) },
             ]
           : []),
-        ...(menuStory.site === 'ao3' ? [{ label: 'Download in app (AO3)', onPress: () => openInApp(menuStory) }] : []),
         { label: 'Remove from library', danger: true, onPress: () => confirmRemove(menuStory) },
       ]
     : [];
@@ -493,8 +490,8 @@ export default function LibraryScreen({ navigation }: Props) {
             return t ? `Last check ${ago(t)}` : '';
           })()}
         </Text>
-        <Pressable onPress={checkAll} hitSlop={8}>
-          <Text style={{ color: c.accent, fontWeight: '600', fontSize: 13 }}>↻ Check all for updates</Text>
+        <Pressable onPress={updateAllOnAO3} hitSlop={8}>
+          <Text style={{ color: c.accent, fontWeight: '600', fontSize: 13 }}>↻ Update these on AO3</Text>
         </Pressable>
       </View>
       <View style={[styles.segment, { borderColor: c.border }]}>

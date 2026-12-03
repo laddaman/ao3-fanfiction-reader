@@ -25,7 +25,10 @@ POLL_MINUTES_FFN = _int("POLL_MINUTES_FFN", 180)
 # Minimum seconds between requests to the same site. Be polite: these are volunteer-run.
 MIN_REQUEST_GAP_SECONDS = _int("MIN_REQUEST_GAP_SECONDS", 6)
 SCHEDULER_TICK_SECONDS = _int("SCHEDULER_TICK_SECONDS", 60)
-DISABLE_SCHEDULER = os.environ.get("DISABLE_SCHEDULER", "false").lower() == "true"
+# Automatic background checks are off unless AUTO_CHECK=true. Updates are normally
+# fetched from the phone (the app opens AO3 so you pass any bot check yourself).
+AUTO_CHECK = os.environ.get("AUTO_CHECK", "false").lower() == "true"
+DISABLE_SCHEDULER = not AUTO_CHECK or os.environ.get("DISABLE_SCHEDULER", "false").lower() == "true"
 
 USER_AGENT = os.environ.get("USER_AGENT", "fanfic-reader/0.1 (personal EPUB updater)")
 # Optional: a logged-in AO3 session cookie value (_otwarchive_session) for works

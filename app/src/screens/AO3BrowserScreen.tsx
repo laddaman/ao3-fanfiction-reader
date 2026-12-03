@@ -13,7 +13,7 @@ import { WebView, WebViewMessageEvent } from 'react-native-webview';
 import { api } from '../api';
 import { librarySignal } from '../events';
 import { syncLibrary } from '../library';
-import { RootStackParamList } from '../navigation';
+import { RootStackParamList, UpdateItem } from '../navigation';
 import { useColors } from '../theme';
 
 type Props = NativeStackScreenProps<RootStackParamList, 'AO3Browser'>;
@@ -98,7 +98,13 @@ const PROBE = `
 })(); true;`;
 
 export default function AO3BrowserScreen({ route, navigation }: Props) {
-  const { storyId, url } = route.params;
+  const { queue } = route.params;
+  // Updating several stories: work through them one by one, each saving by itself.
+  const [qIndex, setQIndex] = useState(0);
+  const results = useRef<string[]>([]);
+  const current: UpdateItem | undefined = queue?.[qIndex];
+  const storyId = current?.id ?? route.params.storyId;
+  const url = current?.url ?? route.params.url;
   const c = useColors();
   // react-native-webview's ref typings don't match React 19; only injectJavaScript is used.
   const web = useRef<any>(null);
@@ -116,6 +122,7 @@ export default function AO3BrowserScreen({ route, navigation }: Props) {
   const lastList = useRef<string | null>(null);
 
   useEffect(() => {
+    autoTried.current = false;
     (async () => {
       const saved = await AsyncStorage.getItem(LAST_LIST_KEY);
       lastList.current = saved;
@@ -125,7 +132,23 @@ export default function AO3BrowserScreen({ route, navigation }: Props) {
           : saved ?? HOME,
       );
     })();
-  }, [url]);
+  }, [url, qIndex]);
+
+  function nextInQueue(line: string) {
+    results.current.push(line);
+    if (!queue) return false;
+    if (qIndex + 1 < queue.length) {
+      setQIndex(qIndex + 1);
+      return true;
+    }
+    Alert.alert('Update finished', results.current.join('\n'), [{ text: 'OK', onPress: () => navigation.goBack() }]);
+    return true;
+  }
+
+  function skipCurrent() {
+    finish();
+    if (current) nextInQueue(`${current.title}: skipped`);
+  }
 
   function onNavigation(nav: WebViewNavigation) {
     canGoBack.current = nav.canGoBack;
@@ -227,7 +250,8 @@ export default function AO3BrowserScreen({ route, navigation }: Props) {
       setStatus(msg.text);
     } else if (msg.type === 'error') {
       finish('Failed.');
-      Alert.alert('Could not save', msg.message);
+      if (current) nextInQueue(`${current.title}: failed (${msg.message})`);
+      else Alert.alert('Could not save', msg.message);
     } else if (msg.type === 'epub' || msg.type === 'page') {
       try {
         setStatus(msg.type === 'page' ? 'Sending to your server to make the EPUB…' : 'Sending to your server…');
@@ -239,6 +263,10 @@ export default function AO3BrowserScreen({ route, navigation }: Props) {
         await syncLibrary();
         librarySignal.emit();
         finish('Saved.');
+        if (current) {
+          nextInQueue(`${current.title}: ${story.version > current.version ? 'UPDATED' : 'no changes'}`);
+          return;
+        }
         const buttons = [
           ...(!storyId && lastList.current ? [{ text: 'Back to list', onPress: backToList }] : []),
           { text: 'Read now', onPress: () => navigation.replace('Reader', { storyId: story.id }) },
@@ -247,6 +275,10 @@ export default function AO3BrowserScreen({ route, navigation }: Props) {
         Alert.alert('Saved', `${story.title ?? 'Story'} is in your library.`, buttons);
       } catch (err: any) {
         finish('Failed.');
+        if (current) {
+          nextInQueue(`${current.title}: failed (${err.message})`);
+          return;
+        }
         Alert.alert('Could not save', `Got the story from AO3, but your server didn't accept it: ${err.message}`);
       }
     }
@@ -257,14 +289,23 @@ export default function AO3BrowserScreen({ route, navigation }: Props) {
   return (
     <View style={{ flex: 1, backgroundColor: c.bg }}>
       {storyId ? (
-        <Text style={[styles.hint, { color: c.muted, borderColor: c.border }]}>
-          If AO3 asks you to confirm you're not a bot, do that. The story saves by itself once it loads.
-        </Text>
+        <View style={[styles.hintRow, { borderColor: c.border }]}>
+          <Text style={{ color: c.muted, fontSize: 13, flex: 1 }}>
+            {queue ? `Updating ${qIndex + 1} of ${queue.length}: ${current?.title}. ` : ''}
+            If AO3 asks you to confirm you're not a bot, do that. The story saves by itself once it loads.
+          </Text>
+          {queue ? (
+            <Pressable onPress={skipCurrent} hitSlop={8}>
+              <Text style={{ color: c.accent, fontWeight: '600' }}>Skip</Text>
+            </Pressable>
+          ) : null}
+        </View>
       ) : null}
       {status ? (
         <Text style={[styles.hint, { color: c.text, borderColor: c.border }]}>{status}</Text>
       ) : null}
       <WebView
+        key={queue ? qIndex : 0}
         ref={web}
         source={{ uri: startUrl }}
         onNavigationStateChange={onNavigation}
@@ -285,5 +326,6 @@ export default function AO3BrowserScreen({ route, navigation }: Props) {
 }
 
 const styles = StyleSheet.create({
+  hintRow: { flexDirection: 'row', alignItems: 'center', gap: 12, padding: 10, borderBottomWidth: StyleSheet.hairlineWidth },
   hint: { padding: 10, fontSize: 13, borderBottomWidth: StyleSheet.hairlineWidth },
 });

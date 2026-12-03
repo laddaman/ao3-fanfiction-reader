@@ -16,7 +16,7 @@ Scheduler (polls every few hours) ───────────────�
 ## How updates are detected
 - **New AO3 chapters:** AO3 emails subscribers. Those emails go to the webhook, which re-downloads the work within seconds.
 - **Edits:** every check compares a hash of the chapter text. Packaging changes such as timestamps or the title page are ignored, so only real text changes count as an update. Forced checks (webhook hits and manual refresh) always re-download, because edits don't always change AO3's "updated" date.
-- **FFN:** no notifications, so the server polls (`POLL_MINUTES_FFN`). FFN is behind Cloudflare and sometimes blocks FanFicFare. Those failures show on the story and are retried with increasing waits.
+- **FFN:** no notifications, so with `AUTO_CHECK=true` the server polls (`POLL_MINUTES_FFN`); automatic checks are off by default. FFN is behind Cloudflare and sometimes blocks FanFicFare. Those failures show on the story and are retried with increasing waits.
 - Requests to each site are throttled (`MIN_REQUEST_GAP_SECONDS`), and 429/Retry-After responses are honored. These sites are volunteer-run, so please keep the limits.
 
 ## Quick home setup
