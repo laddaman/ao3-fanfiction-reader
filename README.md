@@ -15,7 +15,7 @@ An Android EPUB reader for AO3 that runs entirely on the phone: no server, no Ta
 ## Older server version (optional)
 The `server/` folder, `docker-compose.yml`, `setup.*` and `email-worker/` are the previous design, where a
 home PC fetched updates and the phone synced over Tailscale. The current app doesn't use them. The last
-app version that did is tagged `server-version`.
+app version that did is commit `5202468`.
 
 ## How updates are detected (server version)
 - **New AO3 chapters:** AO3 emails subscribers. Those emails go to the webhook, which re-downloads the work within seconds.
