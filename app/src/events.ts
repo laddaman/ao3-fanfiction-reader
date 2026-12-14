@@ -1,4 +1,4 @@
-// Minimal pub/sub so a push notification can tell the Library screen to re-sync.
+// Minimal pub/sub so other screens can tell the Library screen to refresh.
 type Fn = () => void;
 const listeners = new Set<Fn>();
 export const librarySignal = {

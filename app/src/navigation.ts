@@ -6,8 +6,7 @@ export type UpdateItem = { id: number; url: string; title: string; version: numb
 export type RootStackParamList = {
   Library: undefined;
   Reader: { storyId: number };
-  Settings: undefined;
-  AO3Browser: { storyId?: number; url?: string; queue?: UpdateItem[] };
+  AO3Browser: { storyId?: number; url?: string; queue?: UpdateItem[]; force?: boolean; autoSave?: boolean };
 };
 
 export const navigationRef = createNavigationContainerRef<RootStackParamList>();

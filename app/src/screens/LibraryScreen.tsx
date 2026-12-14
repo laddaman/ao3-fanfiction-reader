@@ -1,15 +1,16 @@
 import { NativeStackScreenProps } from '@react-navigation/native-stack';
 import * as DocumentPicker from 'expo-document-picker';
 import { readAsStringAsync } from 'expo-file-system/legacy';
+
 import { useCallback, useEffect, useLayoutEffect, useMemo, useState } from 'react';
 import {
-  AppState, Alert, Button, FlatList, Modal, Pressable, RefreshControl, ScrollView, SectionList,
+  Alert, Button, FlatList, Modal, Pressable, RefreshControl, ScrollView, SectionList,
   StyleSheet, Text, TextInput, View,
 } from 'react-native';
 
-import { api, loadSettings } from '../api';
+import { base64ToBytes, readEpub } from '../epub';
 import { librarySignal } from '../events';
-import { cachedLibrary, forget, LocalStory, syncLibrary } from '../library';
+import { listLibrary, LocalStory, removeStory, saveStory } from '../library';
 import { RootStackParamList } from '../navigation';
 import ShelfSheet from '../components/ShelfSheet';
 import { deleteShelf, loadShelves, ShelfData } from '../shelves';
@@ -53,14 +54,6 @@ function initials(title: string) {
 
 const CHANGE_LABEL = { new_chapter: 'New chapter', edited: 'Edited', added: 'Added' } as const;
 
-function retryText(ts: number | null) {
-  if (!ts) return '';
-  const secs = ts - Date.now() / 1000;
-  if (secs <= 60) return ' Retrying now…';
-  const at = new Date(ts * 1000).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
-  return ` Next try at ${at}.`;
-}
-
 function ago(ts: number | null) {
   if (!ts) return '';
   const m = Math.round((Date.now() / 1000 - ts) / 60);
@@ -79,7 +72,6 @@ export default function LibraryScreen({ navigation }: Props) {
   const [shelfData, setShelfData] = useState<ShelfData>({ shelves: [], members: {} });
   const [shelfStory, setShelfStory] = useState<LocalStory | null>(null);
   const [menuStory, setMenuStory] = useState<LocalStory | null>(null);
-  const [checking, setChecking] = useState<number | null>(null);
 
   useEffect(() => {
     loadShelves().then(setShelfData);
@@ -89,8 +81,7 @@ export default function LibraryScreen({ navigation }: Props) {
 
   useLayoutEffect(() => {
     navigation.setOptions({
-      headerRight: () => <Button title="Settings" onPress={() => navigation.navigate('Settings')} />,
-      headerLeft: () => (
+      headerRight: () => (
         <View style={{ flexDirection: 'row', gap: 4 }}>
           <Button title="AO3" onPress={() => navigation.navigate('AO3Browser', {})} />
           <Button title="Import" onPress={importFile} />
@@ -102,52 +93,32 @@ export default function LibraryScreen({ navigation }: Props) {
   const sync = useCallback(async () => {
     setRefreshing(true);
     try {
-      setStories(await syncLibrary());
-    } catch (e: any) {
-      if (!(await loadSettings())) navigation.navigate('Settings');
-      else Alert.alert('Sync failed', e.message);
+      setStories(await listLibrary());
     } finally {
       setRefreshing(false);
     }
   }, [navigation]);
 
   useEffect(() => {
-    cachedLibrary().then(setStories);
     sync();
     const unsub = librarySignal.subscribe(sync);
-    const focus = navigation.addListener('focus', () => cachedLibrary().then(setStories));
+    const focus = navigation.addListener('focus', () => listLibrary().then(setStories));
     return () => {
       unsub();
       focus();
     };
   }, [sync, navigation]);
 
-  // While a story is downloading or waiting to retry, keep the list fresh on its own:
-  // quickly while downloading, every 30s while waiting out an error.
-  useEffect(() => {
-    const downloading = stories.some((s) => !s.has_epub && !s.error);
-    const waiting = stories.some((s) => s.error);
-    if (!downloading && !waiting) return;
-    const t = setTimeout(sync, downloading ? 8000 : 30000);
-    return () => clearTimeout(t);
-  }, [stories, sync]);
-
-  // Refresh when you come back to the app.
-  useEffect(() => {
-    const sub = AppState.addEventListener('change', (state) => state === 'active' && sync());
-    return () => sub.remove();
-  }, [sync]);
-
   async function add() {
     const url = newUrl.trim();
     if (!url) return;
-    try {
-      await api.add(url);
-      setNewUrl('');
-      sync();
-    } catch (e: any) {
-      Alert.alert('Could not add', e.message);
+    if (!/archiveofourown\.org\/(?:collections\/[^/]+\/)?works\/\d+/.test(url)) {
+      Alert.alert('AO3 links only', 'Paste a link to an AO3 story (archiveofourown.org/works/…). ' +
+        'For other sites, download the EPUB and use Import.');
+      return;
     }
+    setNewUrl('');
+    navigation.navigate('AO3Browser', { url, autoSave: true });
   }
 
   async function importFile() {
@@ -164,13 +135,20 @@ export default function LibraryScreen({ navigation }: Props) {
     try {
       setRefreshing(true);
       const epub_base64 = await readAsStringAsync(asset.uri, { encoding: 'base64' });
-      const story = await api.upload({ epub_base64 });
+      const { meta, workId } = readEpub(base64ToBytes(epub_base64));
+      const { story } = await saveStory({
+        site: workId ? 'ao3' : 'file',
+        url: workId ? `https://archiveofourown.org/works/${workId}` : '',
+        workId,
+        meta,
+        epub: epub_base64,
+      });
       await sync();
       Alert.alert(
         'Imported',
         story.site === 'ao3'
-          ? `${story.title} was recognised as an AO3 work, so it will keep getting updates.`
-          : `${story.title} was added. It isn't linked to AO3, so it won't get updates.`,
+          ? `${story.title} was recognised as an AO3 work, so you can update it from AO3 later.`
+          : `${story.title} was added. It isn't linked to AO3, so it can't be updated.`,
       );
     } catch (e: any) {
       Alert.alert('Import failed', e.message);
@@ -183,20 +161,19 @@ export default function LibraryScreen({ navigation }: Props) {
     navigation.navigate('AO3Browser', { storyId: s.id, url: s.url });
   }
 
+  function redownload(s: LocalStory) {
+    navigation.navigate('AO3Browser', { storyId: s.id, url: s.url, force: true });
+  }
+
   function confirmRemove(s: LocalStory) {
-    Alert.alert('Remove story?', `${s.title ?? 'This story'} will be removed and no longer checked for updates.`, [
+    Alert.alert('Remove story?', `${s.title ?? 'This story'} will be deleted from this phone.`, [
       { text: 'Cancel', style: 'cancel' },
       {
         text: 'Remove',
         style: 'destructive',
         onPress: async () => {
-          try {
-            await api.remove(s.id);
-            await forget(s.id);
-            setStories((list) => list.filter((x) => x.id !== s.id));
-          } catch (e: any) {
-            Alert.alert('Could not remove', e.message);
-          }
+          await removeStory(s.id);
+          setStories((list) => list.filter((x) => x.id !== s.id));
         },
       },
     ]);
@@ -214,34 +191,6 @@ export default function LibraryScreen({ navigation }: Props) {
         },
       },
     ]);
-  }
-
-  const shortDate = (ts: number | null) =>
-    ts ? new Date(ts * 1000).toLocaleDateString([], { day: 'numeric', month: 'short', year: 'numeric' }) : 'unknown';
-
-  async function checkNow(s: LocalStory, force = false) {
-    setChecking(s.id);
-    try {
-      const { result, story } = await api.refresh(s.id, force);
-      const site = story.site === 'ffn' ? 'FanFiction.net' : 'AO3';
-      const siteDate = story.site_updated_date ? ` (${story.site_updated_date})` : '';
-      if (result === 'updated') {
-        await sync();
-        Alert.alert('Updated', `${story.title} has a new version. It's been downloaded.`);
-      } else if (result === 'same_text') {
-        Alert.alert('No changes to the story', `Downloaded ${site}'s copy again, but the story text is the same as yours.`);
-      } else {
-        Alert.alert(
-          'No update',
-          `${site} last updated it${siteDate}, and your copy (downloaded ${shortDate(story.downloaded_at)}) already has that version.`,
-        );
-      }
-      setStories((list) => list.map((x) => (x.id === s.id ? { ...x, ...story, fandoms: story.fandoms ?? x.fandoms } : x)));
-    } catch (e: any) {
-      Alert.alert('Could not check', e.message);
-    } finally {
-      setChecking(null);
-    }
   }
 
   function updateAllOnAO3() {
@@ -319,38 +268,24 @@ export default function LibraryScreen({ navigation }: Props) {
           {[s.author, s.fandoms.length > 1 ? 'Crossover' : s.fandoms[0], s.site === 'file' ? 'File' : null,
             `${s.chapters}/${s.total_chapters ?? '?'} ch`, s.complete ? 'Complete' : null].filter(Boolean).join(' · ')}
         </Text>
-        <Text style={[styles.meta, { color: s.error ? c.warn : c.muted }]} numberOfLines={3}>
-          {s.error
-            ? `⚠ ${s.error}${retryText(s.next_check)}`
-            : checking === s.id
-              ? 'Checking…'
-              : s.localVersion === null
-                ? 'Downloading…'
+        <Text style={[styles.meta, { color: c.muted }]} numberOfLines={3}>
+          {s.localVersion === null
+                ? 'File missing: re-download it from AO3'
                 : s.site === 'file'
                   ? 'Imported file'
-                  : [s.last_checked ? `Checked ${ago(s.last_checked)}` : null,
-                     s.site_updated_date ? `${s.site === 'ffn' ? 'FFN' : 'AO3'} updated ${s.site_updated_date}` : null,
+                  : s.site === 'ffn'
+                    ? 'FanFiction.net (no longer updated)'
+                    : [s.last_checked ? `Checked ${ago(s.last_checked)}` : null,
+                     s.site_updated_date ? `AO3 updated ${s.site_updated_date}` : null,
                     ].filter(Boolean).join(' · ') ||
                     `${s.last_change ? CHANGE_LABEL[s.last_change] : 'Updated'} ${ago(s.updated_at)}`}
         </Text>
-        {s.localVersion !== null && !s.error ? (
+        {s.localVersion !== null ? (
           <View style={[styles.bar, { backgroundColor: c.border }]}>
             <View style={[styles.barFill, { width: `${Math.round(s.progress * 100)}%`, backgroundColor: c.accent }]} />
           </View>
         ) : null}
       </View>
-      {s.error ? (
-        <View style={styles.rowBtns}>
-          {s.site === 'ao3' ? (
-            <Pressable onPress={() => openInApp(s)} hitSlop={10}>
-              <Text style={{ color: c.accent, fontWeight: '600' }}>Download</Text>
-            </Pressable>
-          ) : null}
-          <Pressable onPress={() => confirmRemove(s)} hitSlop={10}>
-            <Text style={{ color: c.warn, fontWeight: '600' }}>Remove</Text>
-          </Pressable>
-        </View>
-      ) : null}
     </Pressable>
   );
 
@@ -455,12 +390,9 @@ export default function LibraryScreen({ navigation }: Props) {
     ? [
         { label: 'Shelves…', onPress: () => setShelfStory(menuStory) },
         ...(menuStory.site === 'ao3'
-          ? [{ label: 'Take me to AO3 to update this story', onPress: () => openInApp(menuStory) }]
-          : []),
-        ...(menuStory.site === 'ffn'
           ? [
-              { label: 'Check for updates now', onPress: () => checkNow(menuStory) },
-              { label: 'Re-download anyway', onPress: () => checkNow(menuStory, true) },
+              { label: 'Take me to AO3 to update this story', onPress: () => openInApp(menuStory) },
+              { label: 'Re-download from AO3 anyway', onPress: () => redownload(menuStory) },
             ]
           : []),
         { label: 'Remove from library', danger: true, onPress: () => confirmRemove(menuStory) },

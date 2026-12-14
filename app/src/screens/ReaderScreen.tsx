@@ -8,7 +8,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 
 import ReaderSettings from '../components/ReaderSettings';
 import TocSheet from '../components/TocSheet';
-import { cachedLibrary, getPosition, localEpubUri, markSeen, savePosition } from '../library';
+import { listLibrary, getPosition, localEpubUri, markSeen, savePosition } from '../library';
 import { RootStackParamList } from '../navigation';
 import { buildTheme, loadPrefs, MARGIN_PX, PALETTES, ReaderPrefs, savePrefs } from '../readerTheme';
 
@@ -137,7 +137,7 @@ export default function ReaderScreen({ route, navigation }: Props) {
   useEffect(() => {
     navigation.setOptions({ headerShown: false });
     (async () => {
-      const story = (await cachedLibrary()).find((s) => s.id === storyId);
+      const story = (await listLibrary()).find((s) => s.id === storyId);
       if (story) {
         setTitle(story.title ?? 'Reader');
         await markSeen(story);

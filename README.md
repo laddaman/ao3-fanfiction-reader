@@ -1,19 +1,23 @@
 # Fanfic Reader
 
-A mobile EPUB reader for AO3 and FanFiction.net that keeps each story's EPUB up to date on its own.
+An Android EPUB reader for AO3 that runs entirely on the phone: no server, no Tailscale.
 
-```
-AO3 subscription email ──► Cloudflare Email Worker ──► POST /webhooks/email ─┐
-                                                                             ▼
-Scheduler (polls every few hours) ───────────────────────────────► server: check story
-                                                                   ├─ AO3: AO3's own EPUB download
-                                                                   └─ FFN: FanFicFare builds the EPUB
-                                                                             │ text changed?
-                                                                             ▼
-                                               version++ ──► Expo push ──► app re-downloads EPUB
-```
+- **Getting stories:** the app has AO3 built in. Open a story and tap **Save to library**, or paste a link.
+  The download happens in that in-app page, so if AO3 asks you to prove you're not a bot, you do that yourself.
+  The app uses AO3's EPUB when offered and otherwise builds one from the story page (`app/src/ao3Page.ts`, `app/src/epub.ts`).
+- **Updating:** long-press a story → **Take me to AO3 to update this story**, or **↻ Update these on AO3**
+  to go through every AO3 story in the current view. If AO3's "updated" marker hasn't changed since your
+  copy, nothing is downloaded.
+- **Storage:** stories, EPUB files, reading positions and shelves all live on the phone (`app/src/library.ts`).
+  Uninstalling the app deletes them.
+- **Import:** any EPUB file can be imported; AO3 EPUBs are recognised and can be updated later.
 
-## How updates are detected
+## Older server version (optional)
+The `server/` folder, `docker-compose.yml`, `setup.*` and `email-worker/` are the previous design, where a
+home PC fetched updates and the phone synced over Tailscale. The current app doesn't use them. The last
+app version that did is tagged `server-version`.
+
+## How updates are detected (server version)
 - **New AO3 chapters:** AO3 emails subscribers. Those emails go to the webhook, which re-downloads the work within seconds.
 - **Edits:** every check compares a hash of the chapter text. Packaging changes such as timestamps or the title page are ignored, so only real text changes count as an update. Forced checks (webhook hits and manual refresh) always re-download, because edits don't always change AO3's "updated" date.
 - **FFN:** no notifications, so with `AUTO_CHECK=true` the server polls (`POLL_MINUTES_FFN`); automatic checks are off by default. FFN is behind Cloudflare and sometimes blocks FanFicFare. Those failures show on the story and are retried with increasing waits.
